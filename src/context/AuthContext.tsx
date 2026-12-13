@@ -1,9 +1,8 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
-import { auth, db, loginWithGoogle, logoutUser, testFirestoreConnection } from '../firebase';
+import { auth, db, loginWithGoogle, logoutUser } from '../firebase';
 import { UserProfile, UserRole, UserStatus, UserPermissions, AuthContextType } from '../types/auth';
-import { socService } from '../services/socService';
 
 // Re-exportar tipos para compatibilidad entre módulos
 export type { UserProfile, UserRole, UserStatus, UserPermissions };
@@ -12,6 +11,30 @@ export type { UserProfile, UserRole, UserStatus, UserPermissions };
 export const DEFAULT_ADMIN_EMAIL = 'empresaalhadiqainvest@gmail.com';
 const metaEnv = (import.meta as unknown as { env?: Record<string, string> }).env;
 export const ADMIN_EMAIL = (metaEnv?.VITE_ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase().trim();
+
+function safeSessionGet(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSessionSet(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined') window.sessionStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function safeSessionRemove(key: string): void {
+  try {
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const AuthContext = createContext<AuthContextType>({
   currentUser: null,
@@ -40,11 +63,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearAuthError = () => setAuthError(null);
 
   useEffect(() => {
-    // Comprobar conectividad inicial con Firestore
-    testFirestoreConnection();
-
     // Comprobar si hay una sesión demo activa guardada localmente
-    const savedDemo = sessionStorage.getItem('alhadiqa_invest_demo_user');
+    const savedDemo = safeSessionGet('alhadiqa_invest_demo_user');
     if (savedDemo) {
       try {
         const parsed = JSON.parse(savedDemo) as {
@@ -54,7 +74,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           profile?: UserProfile;
         };
         if (parsed.profile?.role === 'admin' || parsed.email?.toLowerCase().trim() === ADMIN_EMAIL) {
-          sessionStorage.removeItem('alhadiqa_invest_demo_user');
+          safeSessionRemove('alhadiqa_invest_demo_user');
           setLoading(false);
           return;
         }
@@ -84,7 +104,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       } catch (e) {
         console.warn('Error parsing demo user session:', e);
-        sessionStorage.removeItem('alhadiqa_invest_demo_user');
+        safeSessionRemove('alhadiqa_invest_demo_user');
       }
     }
 
@@ -99,7 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       // Si hay sesión demo activa, no sobreescribir salvo que user real exista
-      if (sessionStorage.getItem('alhadiqa_invest_demo_user') && !user) {
+      if (safeSessionGet('alhadiqa_invest_demo_user') && !user) {
         return;
       }
 
@@ -224,6 +244,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signIn = async () => {
     setAuthError(null);
+    const { socService } = await import('../services/socService');
     const clientIp = await socService.resolveClientIp();
     const remainingMs = socService.getQuarantineRemainingMs(clientIp);
 
@@ -333,7 +354,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAnonymous: false,
     } as unknown as FirebaseUser;
 
-    sessionStorage.setItem('alhadiqa_invest_demo_user', JSON.stringify({
+    safeSessionSet('alhadiqa_invest_demo_user', JSON.stringify({
       uid: mockProfile.uid,
       email: mockProfile.email,
       displayName: mockProfile.displayName,
@@ -347,7 +368,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logOut = async () => {
-    sessionStorage.removeItem('alhadiqa_invest_demo_user');
+    safeSessionRemove('alhadiqa_invest_demo_user');
     setIsDemoUser(false);
     try {
       await logoutUser();

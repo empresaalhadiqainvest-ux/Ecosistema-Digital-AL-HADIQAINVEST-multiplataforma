@@ -3,8 +3,6 @@ import { collection, onSnapshot, query, orderBy, limit, doc, updateDoc, arrayUni
 import { auth, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { AppNotificationItem, EmailLogItem } from '../types/notifications';
-import { EmailViewerModal } from './EmailViewerModal';
-import { NotificationPreferencesModal } from './NotificationPreferencesModal';
 import { DailyPersonalDevMessage } from '../data/dailyPersonalDevMessages';
 import {
   deliverDailyPersonalDevNotification,
@@ -12,6 +10,13 @@ import {
   isAppInstalledOrStandalone,
   isDailyPersonalDevEnabled,
 } from '../services/dailyPersonalDevService';
+
+const EmailViewerModal = React.lazy(() =>
+  import('./EmailViewerModal').then((m) => ({ default: m.EmailViewerModal }))
+);
+const NotificationPreferencesModal = React.lazy(() =>
+  import('./NotificationPreferencesModal').then((m) => ({ default: m.NotificationPreferencesModal }))
+);
 
 function sanitizeNotificationUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -46,13 +51,13 @@ export const NotificationCenter: React.FC = () => {
   // Load read state from localStorage
   useEffect(() => {
     if (!currentUser?.uid) return;
-    const saved = localStorage.getItem(`al_hadiqa_read_notifs_${currentUser.uid}`);
-    if (saved) {
-      try {
+    try {
+      const saved = localStorage.getItem(`al_hadiqa_read_notifs_${currentUser.uid}`);
+      if (saved) {
         setReadIds(JSON.parse(saved));
-      } catch {
-        // ignore
       }
+    } catch {
+      // ignore storage errors
     }
   }, [currentUser]);
 
@@ -71,8 +76,22 @@ export const NotificationCenter: React.FC = () => {
     };
   }, [isOpen]);
 
+  // Defer Firestore notification subscription until idle or popover opened to avoid blocking mobile LCP
+  const [listenersActive, setListenersActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (listenersActive) return;
+    if (isOpen) {
+      setListenersActive(true);
+      return;
+    }
+    const timer = setTimeout(() => setListenersActive(true), 1500);
+    return () => clearTimeout(timer);
+  }, [isOpen, listenersActive]);
+
   // Listen to in-app notifications scoped to user privileges (respecting firestore.rules)
   useEffect(() => {
+    if (!listenersActive) return;
     const getCreatedMs = (v: unknown): number => {
       if (!v) return 0;
       if (typeof v === 'object' && v !== null && 'toMillis' in v) {
@@ -160,7 +179,7 @@ export const NotificationCenter: React.FC = () => {
       unsubPublic();
       if (unsubPersonal) unsubPersonal();
     };
-  }, [isAdmin, currentUser]);
+  }, [isAdmin, currentUser, listenersActive]);
 
   // Escuchar alertas instantáneas de transmisión (TikTok @alhadiqa.capital / YouTube) en la sesión actual
   useEffect(() => {
@@ -294,7 +313,11 @@ export const NotificationCenter: React.FC = () => {
       const updated = [...readIds, notificationId];
       setReadIds(updated);
       if (currentUser?.uid) {
-        localStorage.setItem(`al_hadiqa_read_notifs_${currentUser.uid}`, JSON.stringify(updated));
+        try {
+          localStorage.setItem(`al_hadiqa_read_notifs_${currentUser.uid}`, JSON.stringify(updated));
+        } catch {
+          // ignore storage errors
+        }
         try {
           await updateDoc(doc(db, 'notifications', notificationId), {
             readBy: arrayUnion(currentUser.uid),
@@ -310,7 +333,11 @@ export const NotificationCenter: React.FC = () => {
     const allIds = notifications.map((n) => n.id);
     setReadIds(allIds);
     if (currentUser?.uid) {
-      localStorage.setItem(`al_hadiqa_read_notifs_${currentUser.uid}`, JSON.stringify(allIds));
+      try {
+        localStorage.setItem(`al_hadiqa_read_notifs_${currentUser.uid}`, JSON.stringify(allIds));
+      } catch {
+        // ignore storage errors
+      }
     }
   };
 
@@ -694,18 +721,26 @@ export const NotificationCenter: React.FC = () => {
         </div>
       )}
 
-      {/* Modals */}
-      <EmailViewerModal
-        email={selectedEmail}
-        isOpen={Boolean(selectedEmail)}
-        onClose={() => setSelectedEmail(null)}
-        onOpenPreferences={() => setIsPrefsOpen(true)}
-      />
+      {/* Modals cargados bajo demanda */}
+      {(selectedEmail || isPrefsOpen) && (
+        <React.Suspense fallback={null}>
+          {selectedEmail && (
+            <EmailViewerModal
+              email={selectedEmail}
+              isOpen={Boolean(selectedEmail)}
+              onClose={() => setSelectedEmail(null)}
+              onOpenPreferences={() => setIsPrefsOpen(true)}
+            />
+          )}
 
-      <NotificationPreferencesModal
-        isOpen={isPrefsOpen}
-        onClose={() => setIsPrefsOpen(false)}
-      />
+          {isPrefsOpen && (
+            <NotificationPreferencesModal
+              isOpen={isPrefsOpen}
+              onClose={() => setIsPrefsOpen(false)}
+            />
+          )}
+        </React.Suspense>
+      )}
     </div>
   );
 };

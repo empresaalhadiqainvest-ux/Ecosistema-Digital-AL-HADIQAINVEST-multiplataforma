@@ -127,26 +127,6 @@ app.use((req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
 
   // Content Security Policy (CSP) reforzada con upgrade-insecure-requests para proteger reproductores y WebRTC
-  const isProd = process.env.NODE_ENV === 'production';
-  res.setHeader(
-    'Content-Security-Policy',
-    [
-      "default-src 'self' https:",
-      `script-src 'self' 'unsafe-inline'${isProd ? '' : " 'unsafe-eval'"} https://www.googletagmanager.com https://www.google-analytics.com https://apis.google.com https://www.gstatic.com https://accounts.google.com`,
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' https://fonts.gstatic.com data:",
-      "img-src 'self' data: blob: https:",
-      "media-src 'self' blob: https:",
-      "worker-src 'self' blob:",
-      "manifest-src 'self'",
-      "connect-src 'self' https: wss:",
-      "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://www.tiktok.com https://tiktok.com https://player.twitch.tv https://player.vimeo.com https://www.facebook.com https://accounts.google.com https://*.firebaseapp.com",
-      "object-src 'none'",
-      "base-uri 'self'",
-      'upgrade-insecure-requests',
-    ].join('; ')
-  );
-
   // Redirigir tráfico HTTP a HTTPS validando Host y ruta segura (anti Host Header / Open Redirect)
   const forwardedProto = req.headers['x-forwarded-proto'];
   const isHttps = req.secure || forwardedProto === 'https';
@@ -154,6 +134,27 @@ app.use((req, res, next) => {
   const isValidHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost);
   const isLocalhost =
     rawHost.startsWith('localhost') || rawHost.startsWith('127.0.0.1') || rawHost.startsWith('0.0.0.0');
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const cspDirectives = [
+    "default-src 'self' https:",
+    `script-src 'self' 'unsafe-inline'${isProd ? '' : " 'unsafe-eval'"} https://www.googletagmanager.com https://www.google-analytics.com https://apis.google.com https://www.gstatic.com https://accounts.google.com`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: https:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "connect-src 'self' https: wss:",
+    "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://www.tiktok.com https://tiktok.com https://player.twitch.tv https://player.vimeo.com https://www.facebook.com https://accounts.google.com https://*.firebaseapp.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+  ];
+  if (isHttps || !isLocalhost) {
+    cspDirectives.push('upgrade-insecure-requests');
+  }
+
+  res.setHeader('Content-Security-Policy', cspDirectives.join('; '));
 
   if (!isHttps && !isLocalhost && forwardedProto === 'http') {
     if (!isValidHost || !req.originalUrl.startsWith('/') || req.originalUrl.startsWith('//')) {
@@ -183,11 +184,13 @@ app.get('/sitemap.xml', (_req, res) => {
 });
 
 app.get('/favicon.svg', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=604800');
   res.type('image/svg+xml');
   res.sendFile(path.join(process.cwd(), 'public', 'favicon.svg'));
 });
 
 app.get('/favicon.ico', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=604800');
   res.type('image/svg+xml');
   res.sendFile(path.join(process.cwd(), 'public', 'favicon.svg'));
 });
@@ -1140,11 +1143,22 @@ async function setupServer() {
             res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(?:png|svg|ico|webp)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
           }
         },
       })
     );
-    app.use((_req, res) => {
+    app.use((req, res) => {
+      const reqPath = req.path || '';
+      if (
+        reqPath.startsWith('/assets/') ||
+        reqPath.startsWith('/libros/') ||
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?|json|webmanifest)$/i.test(reqPath)
+      ) {
+        res.status(404).type('text/plain').send('Asset not found');
+        return;
+      }
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });

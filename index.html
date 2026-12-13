@@ -79,15 +79,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
-  <link rel="preload" as="image" href="/assets/aistudio/presentacion_de_alhadiqa_721bb0bc.webp" type="image/webp" fetchpriority="high">
+  <link rel="preload" as="image" href="/assets/aistudio/presentacion_de_alhadiqa_721bb0bc.webp" type="image/webp" fetchpriority="high" imagesizes="(max-width: 960px) 92vw, 500px">
   <link
-    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Montserrat:wght@600;700;800&family=Inter:wght@300;400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Montserrat:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet"
     media="print"
     onload="this.media='all'"
   >
   <noscript>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Montserrat:wght@600;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Montserrat:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   </noscript>
 
   <!-- Schema.org Datos Estructurados (JSON-LD) para Buscadores y Entidades -->
@@ -149,6 +149,116 @@
 </head>
 <body>
   <div id="root"></div>
+  <script>
+    (function() {
+      var bootTimeoutId = null;
+      var shown = false;
+
+      function showBootRecovery(detailText) {
+        if (shown || window.__ALHADIQA_MOUNTED__) return;
+        var root = document.getElementById('root');
+        if (!root || root.childElementCount > 0) return;
+        shown = true;
+
+        var safeDetail = String(detailText || 'No se pudo completar la carga inicial de módulos.');
+        root.innerHTML = '';
+
+        var wrap = document.createElement('div');
+        wrap.setAttribute('role', 'alert');
+        wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#03140e;color:#f8fafc;font-family:Inter,system-ui,-apple-system,sans-serif;';
+
+        var card = document.createElement('div');
+        card.style.cssText = 'max-width:460px;width:100%;background:rgba(6,35,25,0.94);border:1px solid rgba(212,175,55,0.45);border-radius:18px;padding:28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.85);';
+
+        var title = document.createElement('h1');
+        title.textContent = 'AL-HADIQA INVEST';
+        title.style.cssText = 'margin:0 0 10px;font-size:20px;font-weight:800;color:#fde68a;letter-spacing:0.04em;';
+
+        var msg = document.createElement('p');
+        msg.textContent = 'Se produjo un problema al cargar la interfaz inicial (posible caché desactualizada o fallo de red al descargar módulos).';
+        msg.style.cssText = 'margin:0 0 14px;font-size:14px;line-height:1.55;color:#cbd5e1;';
+
+        var detail = document.createElement('p');
+        detail.textContent = safeDetail.slice(0, 240);
+        detail.style.cssText = 'margin:0 0 18px;padding:10px 12px;border-radius:10px;background:rgba(1,12,8,0.75);border:1px solid rgba(248,113,113,0.3);font-size:12px;color:#fca5a5;word-break:break-word;';
+
+        var actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+
+        var cleanBtn = document.createElement('button');
+        cleanBtn.type = 'button';
+        cleanBtn.textContent = 'Limpiar caché y recargar';
+        cleanBtn.style.cssText = 'width:100%;padding:12px 18px;border:none;border-radius:12px;background:linear-gradient(135deg,#fce072,#d4af37);color:#03140e;font-weight:800;font-size:14px;cursor:pointer;';
+        cleanBtn.onclick = function() {
+          var reloadFresh = function() {
+            var sep = window.location.search ? '&' : '?';
+            window.location.replace(window.location.pathname + window.location.search + sep + '_cb=' + Date.now() + window.location.hash);
+          };
+          var tasks = [];
+          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function(regs) {
+              return Promise.all(regs.map(function(r) { return r.unregister(); }));
+            }).catch(function() {}));
+          }
+          if ('caches' in window && window.caches.keys) {
+            tasks.push(window.caches.keys().then(function(keys) {
+              return Promise.all(keys.map(function(k) { return window.caches.delete(k); }));
+            }).catch(function() {}));
+          }
+          Promise.all(tasks).finally(reloadFresh);
+        };
+
+        var retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.textContent = 'Reintentar carga';
+        retryBtn.style.cssText = 'width:100%;padding:10px 16px;border-radius:12px;background:transparent;border:1px solid rgba(212,175,55,0.4);color:#fde68a;font-weight:700;font-size:13px;cursor:pointer;';
+        retryBtn.onclick = function() { window.location.reload(); };
+
+        actions.appendChild(cleanBtn);
+        actions.appendChild(retryBtn);
+        card.appendChild(title);
+        card.appendChild(msg);
+        card.appendChild(detail);
+        card.appendChild(actions);
+        wrap.appendChild(card);
+        root.appendChild(wrap);
+      }
+
+      window.__ALHADIQA_MARK_MOUNTED__ = function() {
+        window.__ALHADIQA_MOUNTED__ = true;
+        if (bootTimeoutId) {
+          clearTimeout(bootTimeoutId);
+          bootTimeoutId = null;
+        }
+      };
+
+      window.addEventListener('error', function(evt) {
+        if (window.__ALHADIQA_MOUNTED__) return;
+        var target = evt && evt.target;
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var src = target.src || target.href || 'recurso inicial';
+          showBootRecovery('Error de red/MIME al cargar: ' + src);
+          return;
+        }
+        if (evt && evt.message) {
+          showBootRecovery(evt.message);
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function(evt) {
+        if (window.__ALHADIQA_MOUNTED__) return;
+        var reason = evt && evt.reason;
+        var text = reason && reason.message ? reason.message : String(reason || '');
+        if (text) showBootRecovery('Error de arranque: ' + text);
+      });
+
+      bootTimeoutId = setTimeout(function() {
+        if (!window.__ALHADIQA_MOUNTED__) {
+          showBootRecovery('Tiempo de espera agotado al inicializar la aplicación.');
+        }
+      }, 12000);
+    })();
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

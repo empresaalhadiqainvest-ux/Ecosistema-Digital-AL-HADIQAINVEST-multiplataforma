@@ -5,13 +5,42 @@ import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
+function safeSessionGet(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSessionSet(key: string, val: string): void {
+  try {
+    window.sessionStorage.setItem(key, val);
+  } catch {
+    // ignore when storage is restricted
+  }
+}
+
+async function clearStaleCachesAndReload(): Promise<void> {
+  try {
+    if ('caches' in window) {
+      const names = await window.caches.keys();
+      await Promise.all(names.map((n) => window.caches.delete(n)));
+    }
+  } catch {
+    // ignore cache clear errors
+  }
+  window.location.reload();
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', () => {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
     const key = 'alhadiqa_preload_reload_ts';
-    const last = Number(sessionStorage.getItem(key) || '0');
+    const last = Number(safeSessionGet(key) || '0');
     if (Date.now() - last > 15_000) {
-      sessionStorage.setItem(key, String(Date.now()));
-      window.location.reload();
+      safeSessionSet(key, String(Date.now()));
+      void clearStaleCachesAndReload();
     }
   });
 
@@ -30,21 +59,37 @@ if (typeof window !== 'undefined') {
       },
     });
   } else if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations().then((registrations) => {
-      registrations.forEach((reg) => {
-        if (reg.active?.scriptURL?.includes('dev-sw')) {
-          void reg.unregister();
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(async (registrations) => {
+        const hadController = Boolean(navigator.serviceWorker.controller);
+        let removedProdSw = false;
+        await Promise.all(
+          registrations.map(async (reg) => {
+            const scriptUrl = reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+            if (scriptUrl.includes('dev-sw') || scriptUrl.includes('/sw.js')) {
+              if (scriptUrl.includes('/sw.js')) removedProdSw = true;
+              await reg.unregister();
+            }
+          })
+        );
+        if (removedProdSw && hadController && !safeSessionGet('alhadiqa_dev_sw_cleaned')) {
+          safeSessionSet('alhadiqa_dev_sw_cleaned', '1');
+          await clearStaleCachesAndReload();
         }
-      });
-    }).catch(() => {});
+      })
+      .catch(() => {});
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>
-);
-
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  (window as Window & { __ALHADIQA_MARK_MOUNTED__?: () => void }).__ALHADIQA_MARK_MOUNTED__?.();
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
+}

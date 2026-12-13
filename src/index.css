@@ -57,7 +57,7 @@ html {
 body {
   margin: 0;
   font-family: var(--font-body);
-  font-weight: 300;
+  font-weight: 400;
   font-size: 1rem;
   line-height: 1.7;
   color: var(--text);
@@ -5375,8 +5375,46 @@ button, a, [role="button"], input, select, textarea {
   }
 }
 
+/* Optimización de GPU, desenfoque y primer pantallazo en móvil */
+@media (max-width: 768px) {
+  .section {
+    padding-block: 3rem;
+  }
+  .glow {
+    filter: blur(45px);
+  }
+  .hero .glow--gold {
+    filter: blur(42px);
+  }
+  .visual::after {
+    filter: blur(40px);
+  }
+  .site-header {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .section--alt,
+  .card,
+  .hero-cover-card,
+  .hero-credo-badge,
+  .hero-pillar-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .card,
+  .hero-pillar-card {
+    background: linear-gradient(155deg, rgba(8, 42, 30, 0.9) 0%, rgba(4, 22, 15, 0.96) 100%);
+  }
+}
+
 /* Móviles (iPhone & Android Smartphones) */
 @media (max-width: 640px) {
+  .hero {
+    padding-block: calc(5.25rem + env(safe-area-inset-top, 0px)) 2.25rem;
+  }
+  .hero .glow--amber {
+    display: none;
+  }
   .header-inner {
     gap: 0.5rem;
     min-height: 64px;
@@ -5438,6 +5476,6 @@ button, a, [role="button"], input, select, textarea {
 /* Aceleración de renderizado inicial evitando cálculo de layout/paint fuera de pantalla */
 .section-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: 1px 600px;
+  contain-intrinsic-size: auto 500px;
 }
 

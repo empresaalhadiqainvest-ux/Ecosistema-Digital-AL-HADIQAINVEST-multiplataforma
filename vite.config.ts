@@ -61,7 +61,7 @@ export default defineConfig({
           /^\/src\//,
           /^\/node_modules\//,
           /^\/@/,
-          /^\/assets\/.*\.(pdf|mp4)$/,
+          /^\/assets\//,
         ],
         runtimeCaching: [
           {
@@ -167,6 +167,9 @@ export default defineConfig({
             return 'vendor-react';
           }
           if (id.includes('/node_modules/three/')) return 'vendor-three';
+          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3')) {
+            return 'vendor-charts';
+          }
           if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
             return 'vendor-firebase';
           }

@@ -2,19 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
-import { Roadmap } from './components/Roadmap';
-import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FeedbackCategory, FeedbackModule } from './types/feedback';
 import type { LegalTab } from './components/LegalTermsPrivacyModal';
 import { NotFoundPage } from './components/NotFoundPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { LiveStreamMonitorBanner } from './components/LiveStreamMonitorBanner';
-import { DailyPersonalDevManager } from './components/DailyPersonalDevManager';
 import { trackPageView } from './utils/analytics';
 import { lazyWithRetry, SectionGuard } from './utils/lazyWithRetry';
 
 // Fondo 3D (Three.js) y secciones por debajo del pliegue cargados mediante Code Splitting resiliente
 const Background3D = lazyWithRetry(() => import('./components/Background3D').then(m => ({ default: m.Background3D })), 'Fondo 3D');
+const Roadmap = lazyWithRetry(() => import('./components/Roadmap').then(m => ({ default: m.Roadmap })), 'Roadmap del Alumno');
+const CookieConsentBanner = lazyWithRetry(() => import('./components/CookieConsentBanner').then(m => ({ default: m.CookieConsentBanner })), 'Preferencias de Cookies');
+const LiveStreamMonitorBanner = lazyWithRetry(() => import('./components/LiveStreamMonitorBanner').then(m => ({ default: m.LiveStreamMonitorBanner })), 'Monitor de Transmisión');
+const DailyPersonalDevManager = lazyWithRetry(() => import('./components/DailyPersonalDevManager').then(m => ({ default: m.DailyPersonalDevManager })), 'Desarrollo Diario');
 const StudentDashboardSection = lazyWithRetry(() => import('./components/StudentDashboardSection').then(m => ({ default: m.StudentDashboardSection })), 'Dashboard de Estudiantes');
 const FounderBiographySection = lazyWithRetry(() => import('./components/FounderBiographySection').then(m => ({ default: m.FounderBiographySection })), 'Biografía del Fundador');
 const TradingSection = lazyWithRetry(() => import('./components/TradingSection').then(m => ({ default: m.TradingSection })), 'Ecosistema Trading');
@@ -58,6 +58,7 @@ export const AppContent: React.FC = () => {
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
   const [shouldRender3DBackground, setShouldRender3DBackground] = useState(false);
+  const [shouldMountBackgroundOverlays, setShouldMountBackgroundOverlays] = useState(false);
   const [currentPath, setCurrentPath] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       return window.location.pathname;
@@ -67,44 +68,65 @@ export const AppContent: React.FC = () => {
 
   const isNotFound = currentPath !== '/' && currentPath !== '' && currentPath !== '/index.html';
 
-  // Diferir Three.js hasta después del primer renderizado y carga, respetando ahorro de datos y movimiento reducido
+  // Diferir monitores secundarios y Three.js (omitir WebGL en celulares o dispositivos con ahorro de datos/recursos limitados)
   useEffect(() => {
     if (isNotFound || typeof window === 'undefined') return;
 
     const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const isMobileViewport = window.matchMedia?.('(max-width: 767px)').matches;
+    const isTouchPrimary = window.matchMedia?.('(pointer: coarse)').matches;
+    const navExt = navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+      deviceMemory?: number;
+      hardwareConcurrency?: number;
+    };
+    const connection = navExt.connection;
     const isConstrainedNetwork = Boolean(
-      connection?.saveData || connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g'
+      connection?.saveData ||
+      connection?.effectiveType === 'slow-2g' ||
+      connection?.effectiveType === '2g' ||
+      connection?.effectiveType === '3g'
     );
-    if (prefersReducedMotion || isConstrainedNetwork) return;
+    const isLowSpecDevice = Boolean(
+      (typeof navExt.deviceMemory === 'number' && navExt.deviceMemory <= 4) ||
+      (typeof navExt.hardwareConcurrency === 'number' && navExt.hardwareConcurrency <= 4)
+    );
 
-    const enable3D = () => setShouldRender3DBackground(true);
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
 
-    let idleId: number | undefined;
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let idle3DId: number | undefined;
+    let timer3DId: ReturnType<typeof setTimeout> | undefined;
+    let overlayTimerId: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule3D = () => {
+    const schedulePostLoad = () => {
+      overlayTimerId = setTimeout(() => setShouldMountBackgroundOverlays(true), isMobileViewport ? 1800 : 1000);
+
+      if (prefersReducedMotion || isConstrainedNetwork || isMobileViewport || isTouchPrimary || isLowSpecDevice) {
+        return;
+      }
+
+      const enable3D = () => setShouldRender3DBackground(true);
       if (win.requestIdleCallback) {
-        idleId = win.requestIdleCallback(enable3D, { timeout: 1800 });
+        idle3DId = win.requestIdleCallback(enable3D, { timeout: 1800 });
       } else {
-        fallbackTimer = setTimeout(enable3D, 1200);
+        timer3DId = setTimeout(enable3D, 1200);
       }
     };
 
     if (document.readyState === 'complete') {
-      schedule3D();
+      schedulePostLoad();
     } else {
-      window.addEventListener('load', schedule3D, { once: true });
+      window.addEventListener('load', schedulePostLoad, { once: true });
     }
 
     return () => {
-      window.removeEventListener('load', schedule3D);
-      if (idleId !== undefined) win.cancelIdleCallback?.(idleId);
-      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      window.removeEventListener('load', schedulePostLoad);
+      if (idle3DId !== undefined) win.cancelIdleCallback?.(idle3DId);
+      if (timer3DId !== undefined) clearTimeout(timer3DId);
+      if (overlayTimerId !== undefined) clearTimeout(overlayTimerId);
     };
   }, [isNotFound]);
 
@@ -127,60 +149,17 @@ export const AppContent: React.FC = () => {
     );
   }, [currentPath, isNotFound]);
 
-  // Asegura que al ingresar o recargar la página, SIEMPRE cargue desde el inicio (y = 0)
-  // mostrando el encabezado: "Investor Academy Al-hadida Invest · «Cultivando el crecimiento, nutriendo su capital»"
+  // Asegura arranque limpio en el encabezado superior sin provocar múltiples reflows durante la hidratación móvil
   useEffect(() => {
-    if (isNotFound) return;
+    if (isNotFound || typeof window === 'undefined') return;
 
     if ('scrollRestoration' in window.history) {
       window.history.scrollRestoration = 'manual';
     }
 
-    let userInteracted = false;
-    const markUserInteracted = () => {
-      userInteracted = true;
-    };
-
-    window.addEventListener('wheel', markUserInteracted, { passive: true, once: true });
-    window.addEventListener('touchstart', markUserInteracted, { passive: true, once: true });
-    window.addEventListener('pointerdown', markUserInteracted, { passive: true, once: true });
-    window.addEventListener('hashchange', markUserInteracted, { passive: true, once: true });
-
-    const scrollToTop = () => {
-      if (userInteracted) return;
-      document.documentElement.style.scrollBehavior = 'auto';
+    if (!window.location.hash && window.scrollY > 0) {
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
-      document.documentElement.scrollTop = 0;
-      document.body.scrollTop = 0;
-    };
-
-    scrollToTop();
-    const rafId = requestAnimationFrame(scrollToTop);
-    const timers = [120, 420].map((delay, idx, arr) =>
-      setTimeout(() => {
-        scrollToTop();
-        if (idx === arr.length - 1) {
-          document.documentElement.style.scrollBehavior = '';
-        }
-      }, delay)
-    );
-
-    const handleWindowLoad = () => scrollToTop();
-    const handlePageShow = () => scrollToTop();
-
-    window.addEventListener('load', handleWindowLoad, { once: true });
-    window.addEventListener('pageshow', handlePageShow);
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      timers.forEach(clearTimeout);
-      window.removeEventListener('wheel', markUserInteracted);
-      window.removeEventListener('touchstart', markUserInteracted);
-      window.removeEventListener('pointerdown', markUserInteracted);
-      window.removeEventListener('hashchange', markUserInteracted);
-      window.removeEventListener('load', handleWindowLoad);
-      window.removeEventListener('pageshow', handlePageShow);
-    };
+    }
   }, [isNotFound]);
 
   // Escuchar evento global para abrir la suite de cálculo y validación SMC
@@ -262,8 +241,8 @@ export const AppContent: React.FC = () => {
               onClose={() => setIsSocOpen(false)}
             />
           )}
+          <CookieConsentBanner />
         </React.Suspense>
-        <CookieConsentBanner />
       </>
     );
   }
@@ -290,8 +269,12 @@ export const AppContent: React.FC = () => {
       />
 
       <OfflineIndicator />
-      <LiveStreamMonitorBanner />
-      <DailyPersonalDevManager />
+      {shouldMountBackgroundOverlays && (
+        <React.Suspense fallback={null}>
+          <LiveStreamMonitorBanner />
+          <DailyPersonalDevManager />
+        </React.Suspense>
+      )}
 
       <main id="contenido">
         <Hero
@@ -299,7 +282,7 @@ export const AppContent: React.FC = () => {
           onOpenLiveVoice={() => setIsSmcSuiteOpen(true)}
           onOpenSmcSuite={() => setIsSmcSuiteOpen(true)}
         />
-        <Roadmap />
+        <SectionGuard label="Roadmap del Alumno" anchorId="roadmap" defer fallbackHeight="420px"><Roadmap /></SectionGuard>
         <SectionGuard label="Dashboard de Estudiantes" anchorId="dashboard-estudiantes" defer><StudentDashboardSection /></SectionGuard>
         <SectionGuard label="Biografía del Fundador" anchorId="fundador" defer><FounderBiographySection onOpenAdvisorChat={() => setIsMentorOpen(true)} /></SectionGuard>
         <SectionGuard label="Ecosistema Trading" anchorId="trading" extraAnchors={['broker']} defer><TradingSection /></SectionGuard>
@@ -397,7 +380,9 @@ export const AppContent: React.FC = () => {
       </button>
 
       {/* Aviso Oficial y Gestión de Uso de Cookies */}
-      <CookieConsentBanner />
+      <React.Suspense fallback={null}>
+        <CookieConsentBanner />
+      </React.Suspense>
     </>
   );
 };

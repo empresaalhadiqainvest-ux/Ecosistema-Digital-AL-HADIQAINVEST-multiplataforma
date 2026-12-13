@@ -240,7 +240,8 @@ export const Hero: React.FC<HeroProps> = ({ onOpenAdvisorChat, onOpenLiveVoice, 
                     src={coverImageSrc}
                     width={1376}
                     height={768}
-                    decoding="async"
+                    sizes="(max-width: 960px) 92vw, 500px"
+                    decoding="sync"
                     {...({ fetchpriority: 'high' } as React.ImgHTMLAttributes<HTMLImageElement>)}
                     alt="Presentación oficial de AL-HADIQA INVEST - Cultivando el crecimiento, nutriendo su capital"
                     className="hero-cover-image"

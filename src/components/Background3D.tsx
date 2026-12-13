@@ -28,8 +28,9 @@ export const Background3D: React.FC = () => {
 
     const width = window.innerWidth;
     const height = window.innerHeight;
+    const isCompactScreen = width < 1200;
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isCompactScreen ? 1.25 : 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
@@ -123,7 +124,7 @@ export const Background3D: React.FC = () => {
     });
     triangleMaterials.push(emeraldWireMaterial);
 
-    const prismCount = 18;
+    const prismCount = isCompactScreen ? 10 : 18;
     for (let i = 0; i < prismCount; i++) {
       const isGold = i % 2 === 0;
       const radius = 0.7 + Math.random() * 1.4;
@@ -240,7 +241,7 @@ export const Background3D: React.FC = () => {
     // ==========================================
     // 3. SOFT GLOWING PARTICLES (MARKET DUST)
     // ==========================================
-    const particleCount = 850;
+    const particleCount = isCompactScreen ? 420 : 850;
     const particleGeom = new THREE.BufferGeometry();
     const particlePositions = new Float32Array(particleCount * 3);
     const particleColors = new Float32Array(particleCount * 3);

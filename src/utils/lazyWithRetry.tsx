@@ -190,8 +190,9 @@ export const SectionGuard: React.FC<SectionBoundaryProps> = ({
     window.addEventListener('hashchange', handleHashOrClick);
     document.addEventListener('click', handleHashOrClick, true);
 
-    // 2. Hidratar por proximidad de viewport (IntersectionObserver con 900px de anticipación)
+    // 2. Hidratar por proximidad de viewport (margen compacto en móvil para evitar descargas prematuras)
     if (typeof IntersectionObserver !== 'undefined' && hostRef.current) {
+      const margin = typeof window !== 'undefined' && window.innerWidth <= 768 ? '320px 0px' : '650px 0px';
       const observer = new IntersectionObserver(
         (entries) => {
           if (entries.some((e) => e.isIntersecting)) {
@@ -199,7 +200,7 @@ export const SectionGuard: React.FC<SectionBoundaryProps> = ({
             observer.disconnect();
           }
         },
-        { rootMargin: '900px 0px' }
+        { rootMargin: margin }
       );
       observer.observe(hostRef.current);
       return () => {
@@ -210,7 +211,7 @@ export const SectionGuard: React.FC<SectionBoundaryProps> = ({
       };
     }
 
-    const fallbackTimer = setTimeout(() => activateAndScroll(), 1200);
+    const fallbackTimer = setTimeout(() => activateAndScroll(), 2500);
     return () => {
       cancelled = true;
       clearTimeout(fallbackTimer);
