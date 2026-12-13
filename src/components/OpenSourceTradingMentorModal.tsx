@@ -393,6 +393,7 @@ export const OpenSourceTradingMentorModal: React.FC<OpenSourceTradingMentorModal
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechRate, setSpeechRate] = useState<number>(1.0);
   const [isListening, setIsListening] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
 
   // Lot size calculator states
@@ -530,9 +531,14 @@ export const OpenSourceTradingMentorModal: React.FC<OpenSourceTradingMentorModal
     textareaRef.current?.focus();
   };
 
+  const showVoiceNotice = (msg: string) => {
+    setVoiceNotice(msg);
+    setTimeout(() => setVoiceNotice(null), 4000);
+  };
+
   const handleToggleVoiceInput = () => {
     if (!recognitionRef.current) {
-      alert('Tu navegador no soporta reconocimiento de voz nativo. Puedes escribir tu consulta en el campo de texto.');
+      showVoiceNotice('Tu navegador no soporta reconocimiento de voz nativo. Puedes escribir tu consulta en el campo de texto.');
       return;
     }
 
@@ -553,7 +559,7 @@ export const OpenSourceTradingMentorModal: React.FC<OpenSourceTradingMentorModal
   // Free Web Speech TTS (Read aloud in neutral Spanish)
   const handleSpeakText = (text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      alert('La síntesis de voz no está soportada en este navegador.');
+      showVoiceNotice('La síntesis de voz no está soportada en este navegador.');
       return;
     }
 
@@ -1304,6 +1310,23 @@ export const OpenSourceTradingMentorModal: React.FC<OpenSourceTradingMentorModal
                 </button>
               ))}
             </div>
+
+            {voiceNotice && (
+              <div
+                role="status"
+                style={{
+                  margin: '0 18px 8px',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: '#fde68a',
+                  fontSize: '0.78rem',
+                }}
+              >
+                ℹ️ {voiceNotice}
+              </div>
+            )}
 
             {/* ÁREA DE ENTRADA DE TEXTO Y MICRÓFONO */}
             <form

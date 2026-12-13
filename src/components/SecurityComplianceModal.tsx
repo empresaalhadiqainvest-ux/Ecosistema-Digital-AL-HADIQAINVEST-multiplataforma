@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { auth } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { generateSignedDownloadUrl, validateSignedDownloadToken } from '../utils/signedUrlService';
 import { scanFileForMalware, ScanReport } from '../utils/fileSecurityScanner';
@@ -104,14 +105,27 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
   const [resilienceBusy, setResilienceBusy] = useState<string | null>(null);
   const [resilienceMessage, setResilienceMessage] = useState<string | null>(null);
 
+  const buildAdminHeaders = useCallback(async (extra?: Record<string, string>) => {
+    const headers: Record<string, string> = { ...(extra || {}) };
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    return headers;
+  }, []);
+
   const loadResilienceTelemetry = useCallback(async () => {
     try {
+      const headers = await buildAdminHeaders();
       const [hRes, mRes, aRes, bRes] = await Promise.all([
-        fetch('/api/health/deep'),
-        fetch('/api/v1/observability/metrics'),
-        fetch('/api/v1/security/audit'),
-        fetch('/api/v1/backups/snapshots'),
+        fetch('/api/health/deep', { headers, credentials: 'include' }),
+        fetch('/api/v1/observability/metrics', { headers, credentials: 'include' }),
+        fetch('/api/v1/security/audit', { headers, credentials: 'include' }),
+        fetch('/api/v1/backups/snapshots', { headers, credentials: 'include' }),
       ]);
+      if ([hRes, mRes, aRes, bRes].some((r) => r.status === 401 || r.status === 403)) {
+        setResilienceMessage('Acceso restringido: inicia sesión con la cuenta de Administrador verificada para consultar telemetría y ejecutar acciones operativas.');
+      }
       const [healthDeep, metrics, audit, backupsData] = await Promise.all([
         hRes.ok ? hRes.json() : null,
         mRes.ok ? mRes.json() : null,
@@ -127,7 +141,7 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
     } catch (err) {
       console.warn('Error loading resilience diagnostics:', err);
     }
-  }, []);
+  }, [buildAdminHeaders]);
 
   useEffect(() => {
     if (isOpen && activeTab === 'resilience') {
@@ -700,10 +714,13 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
                     onClick={async () => {
                       setResilienceBusy('heal');
                       try {
-                        const r = await fetch('/api/v1/observability/self-heal', { method: 'POST' });
+                        const headers = await buildAdminHeaders();
+                        const r = await fetch('/api/v1/observability/self-heal', { method: 'POST', headers, credentials: 'include' });
                         if (r.ok) {
                           setResilienceMessage('Auto-Healing ejecutado: cachés purgados y memoria compactada.');
                           await loadResilienceTelemetry();
+                        } else if (r.status === 401 || r.status === 403) {
+                          setResilienceMessage('Se requiere sesión de Administrador verificada para ejecutar Auto-Healing.');
                         }
                       } finally {
                         setResilienceBusy(null);
@@ -720,11 +737,14 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
                     onClick={async () => {
                       setResilienceBusy('rotate');
                       try {
-                        const r = await fetch('/api/v1/security/rotate-keys', { method: 'POST' });
-                        const data = await r.json();
+                        const headers = await buildAdminHeaders();
+                        const r = await fetch('/api/v1/security/rotate-keys', { method: 'POST', headers, credentials: 'include' });
+                        const data = await r.json().catch(() => ({}));
                         if (r.ok) {
                           setResilienceMessage(`Claves criptográficas rotadas. Nuevo KID activo: ${data.vault?.activeKid}`);
                           await loadResilienceTelemetry();
+                        } else if (r.status === 401 || r.status === 403) {
+                          setResilienceMessage('Se requiere sesión de Administrador verificada para rotar claves criptográficas.');
                         }
                       } finally {
                         setResilienceBusy(null);
@@ -799,11 +819,14 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
                       onClick={async () => {
                         setResilienceBusy('backup');
                         try {
-                          const r = await fetch('/api/v1/backups/create', { method: 'POST' });
-                          const data = await r.json();
+                          const headers = await buildAdminHeaders();
+                          const r = await fetch('/api/v1/backups/create', { method: 'POST', headers, credentials: 'include' });
+                          const data = await r.json().catch(() => ({}));
                           if (r.ok) {
                             setResilienceMessage(`Snapshot inmutable creado: ${data.snapshot?.snapshotId}`);
                             await loadResilienceTelemetry();
+                          } else if (r.status === 401 || r.status === 403) {
+                            setResilienceMessage('Se requiere sesión de Administrador verificada para crear snapshots.');
                           }
                         } finally {
                           setResilienceBusy(null);
@@ -821,18 +844,24 @@ export const SecurityComplianceModal: React.FC<SecurityComplianceModalProps> = (
                         setResilienceBusy('restore');
                         try {
                           const latestId = resilienceData.snapshots[0]?.snapshotId;
+                          const headers = await buildAdminHeaders({ 'Content-Type': 'application/json' });
                           const r = await fetch('/api/v1/backups/verify-restore', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers,
+                            credentials: 'include',
                             body: JSON.stringify({ snapshotId: latestId }),
                           });
-                          const data = await r.json();
-                          setResilienceMessage(
-                            data.status === 'VERIFIED_CLEAN'
-                              ? `Restauración aislada verificada OK (${data.snapshotId}) en ${data.durationMs}ms.`
-                              : `Error en verificación de integridad (${data.snapshotId}).`
-                          );
-                          await loadResilienceTelemetry();
+                          const data = await r.json().catch(() => ({}));
+                          if (r.status === 401 || r.status === 403) {
+                            setResilienceMessage('Se requiere sesión de Administrador verificada para validar restauración.');
+                          } else {
+                            setResilienceMessage(
+                              data.status === 'VERIFIED_CLEAN'
+                                ? `Restauración aislada verificada OK (${data.snapshotId}) en ${data.durationMs}ms.`
+                                : `Error en verificación de integridad (${data.snapshotId || 'N/A'}).`
+                            );
+                            await loadResilienceTelemetry();
+                          }
                         } finally {
                           setResilienceBusy(null);
                         }

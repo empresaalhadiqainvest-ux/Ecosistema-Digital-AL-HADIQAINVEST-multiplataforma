@@ -91,7 +91,7 @@ export const PartnerApproverModal: React.FC<PartnerApproverModalProps> = ({ isOp
   const handleReject = async (classItem: LiveClassItem) => {
     const note = reviewNotes[classItem.id]?.trim();
     if (!note) {
-      alert('Por favor, indica los comentarios o correcciones requeridas para rechazar la clase.');
+      showNotification('Por favor, indica los comentarios o correcciones requeridas para rechazar la clase.');
       return;
     }
 

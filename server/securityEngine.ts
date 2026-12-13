@@ -14,9 +14,77 @@ export interface JwtClaims {
   kid: string;
 }
 
+export interface AuthenticatedPrincipal {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+  role: 'admin' | 'aprobador' | 'alumno';
+  authSource: 'firebase-id-token' | 'session-jwt';
+  jti?: string;
+}
+
+export interface AuthenticatedRequest extends Request {
+  authUser?: AuthenticatedPrincipal;
+}
+
 const SESSION_COOKIE_NAME = 'alhadiqa_sid';
 const CSRF_COOKIE_NAME = 'alhadiqa_csrf';
 const revokedTokenIds = new Set<string>();
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'empresaalhadiqainvest@gmail.com').toLowerCase().trim();
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedFirebaseProjectId: string | null = null;
+function getFirebaseProjectId(): string {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  if (process.env.FIREBASE_PROJECT_ID?.trim()) {
+    cachedFirebaseProjectId = process.env.FIREBASE_PROJECT_ID.trim();
+    return cachedFirebaseProjectId;
+  }
+  try {
+    const raw = fs.readFileSync(path.join(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    if (parsed.projectId) {
+      cachedFirebaseProjectId = parsed.projectId;
+      return cachedFirebaseProjectId;
+    }
+  } catch {
+    // ignore missing config
+  }
+  cachedFirebaseProjectId = 'gen-lang-client-0397115444';
+  return cachedFirebaseProjectId;
+}
+
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAtMs = 0;
+
+async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && certsExpiresAtMs > now && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      throw new Error(`Google x509 certs responded ${res.status}`);
+    }
+    const json = (await res.json()) as Record<string, string>;
+    const cc = res.headers.get('cache-control') || '';
+    const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+    const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+    cachedCerts = json;
+    certsExpiresAtMs = now + maxAgeSec * 1000;
+    return cachedCerts;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Patrones críticos de inyección SQLi, NoSQLi, XSS y Prototype Pollution (OWASP A03)
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype', '$where', '$ne', '$gt', '$lt', '$regex', '$expr', '$function']);
@@ -79,6 +147,10 @@ export function owaspInputGuardMiddleware(req: Request, res: Response, next: Nex
     }
   }
   next();
+}
+
+export function containsThreatPayload(value: unknown): { blocked: boolean; reason?: string } {
+  return inspectValueForThreats(value);
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -181,10 +253,342 @@ export function parseCookies(cookieHeader?: string): Record<string, string> {
     if (idx > 0) {
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      out[k] = decodeURIComponent(v);
+      if (!k) continue;
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
     }
   }
   return out;
+}
+
+function base64UrlToBuffer(input: string): Buffer {
+  const pad = 4 - (input.length % 4 || 4);
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(pad === 4 ? 0 : pad);
+  return Buffer.from(normalized, 'base64');
+}
+
+export async function verifyFirebaseIdToken(idToken: string): Promise<{
+  valid: boolean;
+  principal?: AuthenticatedPrincipal;
+  reason?: string;
+}> {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return { valid: false, reason: 'MALFORMED_ID_TOKEN' };
+
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = JSON.parse(base64UrlDecode(headerB64)) as { alg?: string; kid?: string };
+    if (header.alg !== 'RS256' || !header.kid) {
+      return { valid: false, reason: 'INVALID_ID_TOKEN_HEADER' };
+    }
+
+    let certs = await fetchGooglePublicCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await fetchGooglePublicCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem) {
+      return { valid: false, reason: 'UNKNOWN_FIREBASE_SIGNING_KEY' };
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const sigBuf = base64UrlToBuffer(sigB64);
+    if (!verifier.verify(certPem, sigBuf)) {
+      return { valid: false, reason: 'INVALID_ID_TOKEN_SIGNATURE' };
+    }
+
+    const claims = JSON.parse(base64UrlDecode(payloadB64)) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      exp?: number;
+      iat?: number;
+      auth_time?: number;
+    };
+
+    const projectId = getFirebaseProjectId();
+    const expectedIss = `https://securetoken.google.com/${projectId}`;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    if (claims.aud !== projectId || claims.iss !== expectedIss) {
+      return { valid: false, reason: 'FIREBASE_PROJECT_MISMATCH' };
+    }
+    if (!claims.sub || typeof claims.sub !== 'string' || claims.sub.length > 128) {
+      return { valid: false, reason: 'INVALID_SUBJECT' };
+    }
+    if (!claims.exp || nowSec >= claims.exp) {
+      return { valid: false, reason: 'ID_TOKEN_EXPIRED' };
+    }
+    if ((claims.iat && claims.iat > nowSec + 300) || (claims.auth_time && claims.auth_time > nowSec + 300)) {
+      return { valid: false, reason: 'TOKEN_ISSUED_IN_FUTURE' };
+    }
+
+    const email = typeof claims.email === 'string' ? claims.email.toLowerCase().trim() : undefined;
+    const emailVerified = claims.email_verified === true;
+    const role: AuthenticatedPrincipal['role'] =
+      email && email === ADMIN_EMAIL && emailVerified ? 'admin' : 'alumno';
+
+    return {
+      valid: true,
+      principal: {
+        uid: claims.sub,
+        email,
+        emailVerified,
+        role,
+        authSource: 'firebase-id-token',
+      },
+    };
+  } catch {
+    return { valid: false, reason: 'FIREBASE_TOKEN_VERIFICATION_ERROR' };
+  }
+}
+
+export async function resolveAuthenticatedPrincipal(req: Request): Promise<{
+  ok: boolean;
+  principal?: AuthenticatedPrincipal;
+  status: number;
+  reason?: string;
+}> {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (!bearer) {
+      return { ok: false, status: 401, reason: 'EMPTY_BEARER_TOKEN' };
+    }
+    const parts = bearer.split('.');
+    if (parts.length !== 3) {
+      return { ok: false, status: 401, reason: 'MALFORMED_BEARER_TOKEN' };
+    }
+    try {
+      const header = JSON.parse(base64UrlDecode(parts[0])) as { alg?: string };
+      if (header.alg === 'HS256') {
+        const sessionCheck = verifySessionJwt(bearer);
+        if (!sessionCheck.valid || !sessionCheck.claims) {
+          return { ok: false, status: 401, reason: sessionCheck.reason || 'INVALID_SESSION_JWT' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          principal: {
+            uid: sessionCheck.claims.sub,
+            email: sessionCheck.claims.email,
+            emailVerified: true,
+            role: sessionCheck.claims.role,
+            authSource: 'session-jwt',
+            jti: sessionCheck.claims.jti,
+          },
+        };
+      }
+      if (header.alg === 'RS256') {
+        const fbCheck = await verifyFirebaseIdToken(bearer);
+        if (!fbCheck.valid || !fbCheck.principal) {
+          return { ok: false, status: 401, reason: fbCheck.reason || 'INVALID_FIREBASE_TOKEN' };
+        }
+        return { ok: true, status: 200, principal: fbCheck.principal };
+      }
+    } catch {
+      return { ok: false, status: 401, reason: 'TOKEN_DECODE_ERROR' };
+    }
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    const sessionCheck = verifySessionJwt(cookies[SESSION_COOKIE_NAME]);
+    if (!sessionCheck.valid || !sessionCheck.claims) {
+      return { ok: false, status: 401, reason: sessionCheck.reason || 'INVALID_COOKIE_SESSION' };
+    }
+    const isStateChanging = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+    if (isStateChanging && !verifyCsrfDoubleSubmit(req)) {
+      return { ok: false, status: 403, reason: 'CSRF_VALIDATION_FAILED' };
+    }
+    return {
+      ok: true,
+      status: 200,
+      principal: {
+        uid: sessionCheck.claims.sub,
+        email: sessionCheck.claims.email,
+        emailVerified: true,
+        role: sessionCheck.claims.role,
+        authSource: 'session-jwt',
+        jti: sessionCheck.claims.jti,
+      },
+    };
+  }
+
+  return { ok: false, status: 401, reason: 'AUTHENTICATION_REQUIRED' };
+}
+
+export async function requireAuthenticatedUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const result = await resolveAuthenticatedPrincipal(req);
+  if (!result.ok || !result.principal) {
+    res.status(result.status).json({
+      error: result.status === 403 ? 'Validación CSRF rechazada.' : 'Autenticación institucional requerida.',
+      code: result.reason,
+    });
+    return;
+  }
+  req.authUser = result.principal;
+  next();
+}
+
+export async function requireAdminUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const result = await resolveAuthenticatedPrincipal(req);
+  if (!result.ok || !result.principal) {
+    res.status(result.status).json({
+      error: result.status === 403 ? 'Validación CSRF rechazada.' : 'Autenticación de administrador requerida.',
+      code: result.reason,
+    });
+    return;
+  }
+  if (result.principal.role !== 'admin') {
+    res.status(403).json({
+      error: 'Privilegios de Administrador requeridos para esta operación.',
+      code: 'ADMIN_ROLE_REQUIRED',
+    });
+    return;
+  }
+  req.authUser = result.principal;
+  next();
+}
+
+export function isTrustedOrigin(originHeader?: string, hostHeader?: string): boolean {
+  if (!originHeader) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+
+  const normalizedOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  const allowedStatic = new Set<string>([
+    'http://localhost:3000',
+    'https://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://127.0.0.1:3000',
+  ]);
+
+  const envOrigins = [process.env.APP_URL, ...(process.env.ALLOWED_ORIGINS || '').split(',')]
+    .map((o) => o?.trim())
+    .filter(Boolean) as string[];
+  for (const raw of envOrigins) {
+    try {
+      const u = new URL(raw);
+      allowedStatic.add(`${u.protocol}//${u.host}`.toLowerCase());
+    } catch {
+      // ignore invalid env entry
+    }
+  }
+
+  if (allowedStatic.has(normalizedOrigin)) return true;
+
+  // Permitir mismo host cuando la petición proviene del propio despliegue (Cloud Run / Vercel)
+  if (hostHeader && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(hostHeader.trim())) {
+    if (parsed.host.toLowerCase() === hostHeader.trim().toLowerCase()) {
+      return true;
+    }
+  }
+
+  // Permitir dominios HTTPS verificados de despliegue de la plataforma (*.run.app / *.vercel.app)
+  if (parsed.protocol === 'https:') {
+    const h = parsed.hostname.toLowerCase();
+    if (h.endsWith('.run.app') || h.endsWith('.vercel.app')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function signDownloadToken(
+  resourceId: string,
+  userId: string,
+  ttlMinutes = 15
+): { token: string; expiresAt: string; kid: string } {
+  const activeKey = secretVault.getActiveSigningKey();
+  const now = Date.now();
+  const clampedTtl = Math.max(1, Math.min(60, Math.floor(ttlMinutes)));
+  const expiresAtMs = now + clampedTtl * 60 * 1000;
+  const payload = {
+    resourceId,
+    userId,
+    issuedAt: now,
+    expiresAt: expiresAtMs,
+    nonce: crypto.randomBytes(8).toString('hex'),
+    kid: activeKey.kid,
+  };
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const signature = base64UrlEncode(
+    crypto.createHmac('sha256', activeKey.keyHex).update(encodedPayload).digest()
+  );
+  return {
+    token: `${encodedPayload}.${signature}`,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    kid: activeKey.kid,
+  };
+}
+
+export function verifyDownloadToken(
+  token: string,
+  expectedUserId: string
+): { valid: boolean; resourceId?: string; error?: string } {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) {
+      return { valid: false, error: 'Token firmado inválido o malformado.' };
+    }
+    const [encodedPayload, sig] = parts;
+    const payload = JSON.parse(base64UrlDecode(encodedPayload)) as {
+      resourceId?: string;
+      userId?: string;
+      expiresAt?: number;
+      kid?: string;
+    };
+
+    const keyRecord = secretVault.getKeyById(payload.kid);
+    if (!keyRecord) {
+      return { valid: false, error: 'Clave de firma expirada o desconocida.' };
+    }
+
+    const expectedSig = base64UrlEncode(
+      crypto.createHmac('sha256', keyRecord.keyHex).update(encodedPayload).digest()
+    );
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, error: 'Firma criptográfica inválida. El enlace ha sido manipulado.' };
+    }
+
+    if (!payload.expiresAt || Date.now() > payload.expiresAt) {
+      return { valid: false, error: 'El enlace firmado ha expirado. Genera un nuevo enlace.' };
+    }
+    if (!payload.userId || payload.userId !== expectedUserId) {
+      return { valid: false, error: 'Este enlace firmado pertenece a otra cuenta y es intransferible.' };
+    }
+    if (!payload.resourceId) {
+      return { valid: false, error: 'Recurso no especificado en el token.' };
+    }
+
+    return { valid: true, resourceId: payload.resourceId };
+  } catch {
+    return { valid: false, error: 'Token firmado corrupto o ilegible.' };
+  }
 }
 
 export function setHardenedSessionCookies(

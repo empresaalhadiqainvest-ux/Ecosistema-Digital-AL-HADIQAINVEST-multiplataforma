@@ -77,7 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleDemoSignIn = async (role: 'admin' | 'pending_student' | 'active_student') => {
+  const handleDemoSignIn = async (role: 'pending_student' | 'active_student') => {
     clearAuthError();
     try {
       await signInAsDemo(role);
@@ -220,10 +220,10 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => handleDemoSignIn('admin')}
-                className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[11px] hover:bg-amber-400 transition-colors cursor-pointer"
+                onClick={() => handleDemoSignIn('active_student')}
+                className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-bold text-[11px] hover:bg-emerald-400 transition-colors cursor-pointer"
               >
-                Entrar como Admin
+                Vista de Alumno
               </button>
               <button
                 type="button"
@@ -401,24 +401,15 @@ export const Header: React.FC<HeaderProps> = ({
 
               <div className="pt-2 border-t border-slate-800/80">
                 <span className="text-[10px] text-slate-400 block mb-1.5 uppercase tracking-wider font-mono">
-                  Acceso Alternativo / Respaldo:
+                  Vista Previa Estudiantil (Sin Google OAuth):
                 </span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleDemoSignIn('admin')}
-                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold text-center transition-all cursor-pointer"
-                  >
-                    👑 Admin (Sr. Smith)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDemoSignIn('active_student')}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold text-center transition-all cursor-pointer"
-                  >
-                    🎓 Alumno Activo
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDemoSignIn('active_student')}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold text-center transition-all cursor-pointer"
+                >
+                  🎓 Vista Previa Alumno Activo
+                </button>
               </div>
             </div>
           )}
@@ -798,31 +789,20 @@ export const Header: React.FC<HeaderProps> = ({
               <span>Continuar Oficialmente con Google</span>
             </button>
 
-            {/* Alternativas de Respaldo */}
+            {/* Alternativa de Respaldo (Solo Vista Previa de Alumno) */}
             <div className="pt-3 border-t border-slate-800 space-y-2">
               <span className="text-[11px] text-slate-400 block font-mono">
-                Accesos de Respaldo y Verificación:
+                Vista Previa Alternativa (el acceso Administrativo requiere Google Auth verificado):
               </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDemoSignIn('admin')}
-                  className="p-2.5 rounded-xl bg-[#062319] hover:bg-[#0b3325] border border-amber-500/40 text-amber-300 font-bold text-xs flex flex-col items-center gap-1 transition-all cursor-pointer"
-                >
-                  <span className="text-base">👑</span>
-                  <span>Administrador</span>
-                  <span className="text-[9px] text-slate-400 font-normal">Sr. Smith (Control Total)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDemoSignIn('active_student')}
-                  className="p-2.5 rounded-xl bg-[#062319] hover:bg-[#0b3325] border border-emerald-500/40 text-emerald-300 font-bold text-xs flex flex-col items-center gap-1 transition-all cursor-pointer"
-                >
-                  <span className="text-base">🎓</span>
-                  <span>Alumno Activo</span>
-                  <span className="text-[9px] text-slate-400 font-normal">Acceso Formativo</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => handleDemoSignIn('active_student')}
+                className="w-full p-2.5 rounded-xl bg-[#062319] hover:bg-[#0b3325] border border-emerald-500/40 text-emerald-300 font-bold text-xs flex flex-col items-center gap-1 transition-all cursor-pointer"
+              >
+                <span className="text-base">🎓</span>
+                <span>Explorar como Alumno (Vista Previa)</span>
+                <span className="text-[9px] text-slate-400 font-normal">Acceso Formativo sin privilegios administrativos</span>
+              </button>
             </div>
           </div>
         </div>

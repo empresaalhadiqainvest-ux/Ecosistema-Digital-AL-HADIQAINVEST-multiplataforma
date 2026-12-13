@@ -4,7 +4,7 @@ export type UserRole = 'admin' | 'alumno' | 'aprobador';
 
 export type UserStatus = 'active' | 'pending' | 'suspended';
 
-export type DemoRoleType = 'admin' | 'pending_student' | 'active_student';
+export type DemoRoleType = 'pending_student' | 'active_student';
 
 export interface UserPermissions {
   canAccessClasses?: boolean;

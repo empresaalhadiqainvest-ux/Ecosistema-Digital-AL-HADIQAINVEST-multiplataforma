@@ -8,13 +8,115 @@ interface EmailViewerModalProps {
   onOpenPreferences?: () => void;
 }
 
+const ALLOWED_EMAIL_TAGS = new Set([
+  'div', 'span', 'p', 'br', 'hr',
+  'h1', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u',
+  'ul', 'ol', 'li', 'a',
+  'table', 'thead', 'tbody', 'tr', 'td', 'th',
+]);
+
+const ALLOWED_EMAIL_ATTRS = new Set([
+  'style', 'width', 'cellpadding', 'cellspacing', 'align', 'colspan', 'rowspan',
+]);
+
+function sanitizeInlineCss(rawStyle: string): string {
+  const lower = rawStyle.toLowerCase();
+  if (
+    lower.includes('expression(') ||
+    lower.includes('javascript:') ||
+    lower.includes('vbscript:') ||
+    lower.includes('url(') ||
+    lower.includes('-moz-binding') ||
+    lower.includes('behavior:')
+  ) {
+    return '';
+  }
+  return rawStyle;
+}
+
+function isSafeEmailLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('#')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeEmailHtml(rawHtml: string): string {
-  return String(rawHtml || '')
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<(iframe|object|embed|svg|meta|link)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(iframe|object|embed|meta|link)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*(?:javascript:|data:text\/html)[^"']*\2/gi, '$1="#"');
+  if (!rawHtml || typeof DOMParser === 'undefined') return '';
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(String(rawHtml), 'text/html');
+
+  const sanitizeNode = (node: Node): Node | null => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return document.createTextNode(node.textContent || '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return null;
+    }
+
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (
+      tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' ||
+      tag === 'embed' || tag === 'svg' || tag === 'math' || tag === 'form' ||
+      tag === 'input' || tag === 'button' || tag === 'textarea' || tag === 'select' ||
+      tag === 'base' || tag === 'meta' || tag === 'link' || tag === 'img' ||
+      tag === 'video' || tag === 'audio' || tag === 'details'
+    ) {
+      return null;
+    }
+
+    if (!ALLOWED_EMAIL_TAGS.has(tag)) {
+      const frag = document.createDocumentFragment();
+      el.childNodes.forEach((child) => {
+        const cleanChild = sanitizeNode(child);
+        if (cleanChild) frag.appendChild(cleanChild);
+      });
+      return frag;
+    }
+
+    const cleanEl = document.createElement(tag);
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) continue;
+      if (tag === 'a' && name === 'href') {
+        if (isSafeEmailLink(attr.value)) {
+          cleanEl.setAttribute('href', attr.value.trim());
+          cleanEl.setAttribute('target', '_blank');
+          cleanEl.setAttribute('rel', 'noopener noreferrer');
+        }
+        continue;
+      }
+      if (ALLOWED_EMAIL_ATTRS.has(name)) {
+        if (name === 'style') {
+          const safeCss = sanitizeInlineCss(attr.value);
+          if (safeCss) cleanEl.setAttribute('style', safeCss);
+        } else {
+          cleanEl.setAttribute(name, attr.value);
+        }
+      }
+    }
+
+    el.childNodes.forEach((child) => {
+      const cleanChild = sanitizeNode(child);
+      if (cleanChild) cleanEl.appendChild(cleanChild);
+    });
+
+    return cleanEl;
+  };
+
+  const container = document.createElement('div');
+  doc.body.childNodes.forEach((child) => {
+    const cleanChild = sanitizeNode(child);
+    if (cleanChild) container.appendChild(cleanChild);
+  });
+  return container.innerHTML;
 }
 
 export const EmailViewerModal: React.FC<EmailViewerModalProps> = ({

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, doc, query, orderBy, limit, addDoc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { collection, onSnapshot, doc, query, orderBy, limit, addDoc, getDoc, setDoc, serverTimestamp, where } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { LiveClassItem } from './LiveClassesSection';
 import { parseStreamEmbedUrl } from '../utils/streamUrlParser';
@@ -30,7 +30,7 @@ interface ChatMessage {
 }
 
 export const StudentPortalModal: React.FC<StudentPortalModalProps> = ({ isOpen, onClose }) => {
-  const { currentUser, profile, signOut } = useAuth();
+  const { currentUser, profile, isAdmin, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState<'home' | 'classroom' | 'notifications' | 'library' | 'bot' | 'profile'>('home');
   const [classes, setClasses] = useState<LiveClassItem[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
@@ -125,16 +125,48 @@ export const StudentPortalModal: React.FC<StudentPortalModalProps> = ({ isOpen, 
       (err) => console.warn('StudentPortalModal - settings listener:', err)
     );
 
-    // Fetch notifications
+    // Fetch notifications scoped to user role/UID (respecting firestore.rules)
+    const notifQuery = isAdmin
+      ? query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(30))
+      : query(collection(db, 'notifications'), where('targetRole', '==', 'all'), limit(30));
+
     const unsubNotifs = onSnapshot(
-      collection(db, 'notifications'),
+      notifQuery,
       (snap) => {
         const list: NotificationItem[] = [];
         snap.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
+        list.sort((a, b) => {
+          const getMs = (v: unknown) => {
+            if (!v) return 0;
+            if (typeof v === 'object' && v !== null && 'toMillis' in v) {
+              return (v as { toMillis: () => number }).toMillis();
+            }
+            const parsed = new Date(String(v)).getTime();
+            return Number.isNaN(parsed) ? 0 : parsed;
+          };
+          return getMs(b.createdAt) - getMs(a.createdAt);
+        });
         setNotifications(list);
       },
       (err) => console.warn('StudentPortalModal - notifications listener:', err)
     );
+
+    let unsubPersonalNotifs: (() => void) | null = null;
+    if (!isAdmin && auth.currentUser?.uid) {
+      unsubPersonalNotifs = onSnapshot(
+        query(collection(db, 'notifications'), where('targetUserId', '==', auth.currentUser.uid), limit(15)),
+        (snap) => {
+          const personal: NotificationItem[] = [];
+          snap.forEach((d) => personal.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
+          setNotifications((prev) => {
+            const byId = new Map<string, NotificationItem>();
+            for (const item of [...prev, ...personal]) byId.set(item.id, item);
+            return Array.from(byId.values());
+          });
+        },
+        (err) => console.warn('StudentPortalModal - personal notifications listener:', err)
+      );
+    }
 
     // Fetch library items
     const unsubLib = onSnapshot(
@@ -176,11 +208,12 @@ export const StudentPortalModal: React.FC<StudentPortalModalProps> = ({ isOpen, 
       unsubClasses();
       unsubSettings();
       unsubNotifs();
+      if (unsubPersonalNotifs) unsubPersonalNotifs();
       unsubLib();
       unsubChat();
       clearInterval(timer);
     };
-  }, [isOpen, selectedClassId]);
+  }, [isOpen, selectedClassId, isAdmin]);
 
   const handleSendRoomChat = async (e: React.FormEvent) => {
     e.preventDefault();

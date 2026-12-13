@@ -13,6 +13,24 @@ import {
   isDailyPersonalDevEnabled,
 } from '../services/dailyPersonalDevService';
 
+function sanitizeNotificationUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export const NotificationCenter: React.FC = () => {
   const { currentUser, isAdmin } = useAuth();
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -53,25 +71,96 @@ export const NotificationCenter: React.FC = () => {
     };
   }, [isOpen]);
 
-  // Listen to in-app notifications
+  // Listen to in-app notifications scoped to user privileges (respecting firestore.rules)
   useEffect(() => {
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(25));
-    const unsub = onSnapshot(
-      q,
+    const getCreatedMs = (v: unknown): number => {
+      if (!v) return 0;
+      if (typeof v === 'object' && v !== null && 'toMillis' in v) {
+        return (v as { toMillis: () => number }).toMillis();
+      }
+      const parsed = new Date(String(v)).getTime();
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
+    if (isAdmin) {
+      const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(25));
+      const unsub = onSnapshot(
+        q,
+        (snapshot) => {
+          const items: AppNotificationItem[] = [];
+          snapshot.forEach((d) => {
+            items.push({ id: d.id, ...(d.data() as Omit<AppNotificationItem, 'id'>) });
+          });
+          setNotifications((prev) => {
+            const localInjected = prev.filter((p) => p.id.startsWith('daily-dev-') || p.id.startsWith('tiktok-') || p.id.startsWith('fs-notif-'));
+            const merged = [...localInjected, ...items.filter((i) => !localInjected.some((l) => l.id === i.id))];
+            return merged.slice(0, 30);
+          });
+        },
+        (err) => {
+          console.warn('Notifications listener:', err.message);
+        }
+      );
+      return () => unsub();
+    }
+
+    const firebaseUid = auth.currentUser?.uid;
+    let publicItems: AppNotificationItem[] = [];
+    let personalItems: AppNotificationItem[] = [];
+
+    const syncMerged = () => {
+      const byId = new Map<string, AppNotificationItem>();
+      for (const item of [...publicItems, ...personalItems]) {
+        byId.set(item.id, item);
+      }
+      const remoteSorted = Array.from(byId.values()).sort(
+        (a, b) => getCreatedMs(b.createdAt) - getCreatedMs(a.createdAt)
+      );
+      setNotifications((prev) => {
+        const localInjected = prev.filter((p) => p.id.startsWith('daily-dev-') || p.id.startsWith('tiktok-') || p.id.startsWith('fs-notif-'));
+        const merged = [...localInjected, ...remoteSorted.filter((i) => !localInjected.some((l) => l.id === i.id))];
+        return merged.slice(0, 30);
+      });
+    };
+
+    const unsubPublic = onSnapshot(
+      query(collection(db, 'notifications'), where('targetRole', '==', 'all'), limit(25)),
       (snapshot) => {
-        const items: AppNotificationItem[] = [];
+        const next: AppNotificationItem[] = [];
         snapshot.forEach((d) => {
-          items.push({ id: d.id, ...(d.data() as Omit<AppNotificationItem, 'id'>) });
+          next.push({ id: d.id, ...(d.data() as Omit<AppNotificationItem, 'id'>) });
         });
-        setNotifications(items);
+        publicItems = next;
+        syncMerged();
       },
       (err) => {
-        console.warn('Notifications listener:', err.message);
+        console.warn('Notifications listener (public):', err.message);
       }
     );
 
-    return () => unsub();
-  }, []);
+    let unsubPersonal: (() => void) | null = null;
+    if (firebaseUid) {
+      unsubPersonal = onSnapshot(
+        query(collection(db, 'notifications'), where('targetUserId', '==', firebaseUid), limit(25)),
+        (snapshot) => {
+          const next: AppNotificationItem[] = [];
+          snapshot.forEach((d) => {
+            next.push({ id: d.id, ...(d.data() as Omit<AppNotificationItem, 'id'>) });
+          });
+          personalItems = next;
+          syncMerged();
+        },
+        (err) => {
+          console.warn('Notifications listener (personal):', err.message);
+        }
+      );
+    }
+
+    return () => {
+      unsubPublic();
+      if (unsubPersonal) unsubPersonal();
+    };
+  }, [isAdmin, currentUser]);
 
   // Escuchar alertas instantáneas de transmisión (TikTok @alhadiqa.capital / YouTube) en la sesión actual
   useEffect(() => {
@@ -480,35 +569,34 @@ export const NotificationCenter: React.FC = () => {
                       <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--muted)', lineHeight: 1.4 }}>
                         {item.message}
                       </p>
-                      {(item.actionUrl || (item as AppNotificationItem & { link?: string }).link) && (
-                        <a
-                          href={item.actionUrl || (item as AppNotificationItem & { link?: string }).link}
-                          target={
-                            (item.actionUrl || (item as AppNotificationItem & { link?: string }).link || '').startsWith('http')
-                              ? '_blank'
-                              : undefined
-                          }
-                          rel={
-                            (item.actionUrl || (item as AppNotificationItem & { link?: string }).link || '').startsWith('http')
-                              ? 'noopener noreferrer'
-                              : undefined
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            markAsRead(item.id);
-                          }}
-                          style={{
-                            marginTop: '0.25rem',
-                            fontSize: '0.74rem',
-                            fontWeight: 700,
-                            color: '#6ee7b7',
-                            textDecoration: 'underline',
-                            alignSelf: 'flex-start',
-                          }}
-                        >
-                          {item.actionLabel || 'Abrir transmisión ↗'}
-                        </a>
-                      )}
+                      {(() => {
+                        const safeActionUrl = sanitizeNotificationUrl(
+                          item.actionUrl || (item as AppNotificationItem & { link?: string }).link
+                        );
+                        if (!safeActionUrl) return null;
+                        const isExternal = safeActionUrl.startsWith('http');
+                        return (
+                          <a
+                            href={safeActionUrl}
+                            target={isExternal ? '_blank' : undefined}
+                            rel={isExternal ? 'noopener noreferrer' : undefined}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markAsRead(item.id);
+                            }}
+                            style={{
+                              marginTop: '0.25rem',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              color: '#6ee7b7',
+                              textDecoration: 'underline',
+                              alignSelf: 'flex-start',
+                            }}
+                          >
+                            {item.actionLabel || 'Abrir transmisión ↗'}
+                          </a>
+                        );
+                      })()}
                     </div>
                   );
                 })

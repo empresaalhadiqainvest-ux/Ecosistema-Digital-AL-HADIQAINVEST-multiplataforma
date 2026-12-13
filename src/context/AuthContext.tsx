@@ -53,11 +53,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           displayName: string;
           profile?: UserProfile;
         };
+        if (parsed.profile?.role === 'admin' || parsed.email?.toLowerCase().trim() === ADMIN_EMAIL) {
+          sessionStorage.removeItem('alhadiqa_invest_demo_user');
+          setLoading(false);
+          return;
+        }
         const demoMockUser = {
           uid: parsed.uid,
           email: parsed.email,
           displayName: parsed.displayName,
-          emailVerified: true,
+          emailVerified: false,
           isAnonymous: false,
         } as unknown as FirebaseUser;
 
@@ -108,7 +113,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const userDocRef = doc(db, 'users', user.uid);
-      const isConfiguredAdmin = user.email?.toLowerCase().trim() === ADMIN_EMAIL;
+      const isConfiguredAdmin =
+        user.emailVerified === true && user.email?.toLowerCase().trim() === ADMIN_EMAIL;
 
       try {
         const userDocSnap = await getDoc(userDocRef);
@@ -262,32 +268,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   /**
-   * Permite iniciar sesión de prueba de forma instantánea en entornos donde
-   * las ventanas emergentes (pop-ups) del navegador estén bloqueadas por políticas de iframe.
+   * Permite vista previa limitada como alumno en entornos donde las ventanas emergentes (pop-ups)
+   * estén bloqueadas por políticas de iframe. Nunca otorga privilegios administrativos.
    */
-  const signInAsDemo = async (roleType: 'admin' | 'pending_student' | 'active_student' = 'admin') => {
+  const signInAsDemo = async (roleType: 'pending_student' | 'active_student' = 'active_student') => {
     setLoading(true);
     let mockProfile: UserProfile;
 
-    if (roleType === 'admin') {
-      mockProfile = {
-        uid: 'demo_admin_smith_uid',
-        email: 'empresaalhadiqainvest@gmail.com',
-        displayName: 'Sr. Smith (Fundador & Administrador)',
-        photoURL: '',
-        role: 'admin',
-        status: 'active',
-        permissions: {
-          canAccessClasses: true,
-          canAccessChat: true,
-          canAccessLibrary: true,
-          canAccessCapital: true,
-          canDownload: true,
-        },
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-    } else if (roleType === 'pending_student') {
+    if (roleType === 'pending_student') {
       mockProfile = {
         uid: 'demo_student_pending_uid',
         email: 'alumno.solicitante@alhadiqa.com',
@@ -306,6 +294,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: new Date().toISOString(),
       };
     } else {
+      // Fallback seguro de vista previa estudiantil (sin privilegios de administrador)
       mockProfile = {
         uid: 'demo_student_active_uid',
         email: 'elena.torres@alhadiqa.com',
@@ -331,13 +320,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const docRef = doc(db, 'users', mockProfile.uid);
         await setDoc(docRef, mockProfile, { merge: true });
-        if (mockProfile.role === 'admin') {
-          await setDoc(doc(db, 'admins', mockProfile.uid), {
-            uid: mockProfile.uid,
-            email: mockProfile.email,
-            role: 'admin',
-          }, { merge: true });
-        }
       } catch (e) {
         console.warn('Al-Hadiqa Invest: Could not write mock profile to Firestore:', e);
       }
@@ -347,7 +329,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       uid: mockProfile.uid,
       email: mockProfile.email,
       displayName: mockProfile.displayName,
-      emailVerified: true,
+      emailVerified: false,
       isAnonymous: false,
     } as unknown as FirebaseUser;
 
@@ -378,8 +360,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const isAdmin = profile?.role === 'admin' || currentUser?.email?.toLowerCase().trim() === ADMIN_EMAIL;
-  const isApprover = profile?.role === 'aprobador';
+  const isAdmin =
+    !isDemoUser &&
+    (profile?.role === 'admin' ||
+      (currentUser?.emailVerified === true && currentUser?.email?.toLowerCase().trim() === ADMIN_EMAIL));
+  const isApprover = !isDemoUser && profile?.role === 'aprobador';
   const isStudent = profile?.role === 'alumno';
   const isPending = profile?.status === 'pending';
   const isActive = profile?.status === 'active';

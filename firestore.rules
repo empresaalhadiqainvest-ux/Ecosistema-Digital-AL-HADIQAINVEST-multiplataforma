@@ -28,10 +28,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // El Administrador (Sr. Smith) se identifica por su correo Google oficial o por la colección /admins
+    // El Administrador (Sr. Smith) se identifica por correo Google VERIFICADO oficial o por la colección /admins
     function isBootstrappedAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'empresaalhadiqainvest@gmail.com' ||
+        (
+          'email' in request.auth.token &&
+          request.auth.token.email == 'empresaalhadiqainvest@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -61,11 +65,21 @@ service cloud.firestore {
 
     function isValidUserPayload(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status']) &&
-        data.uid is string &&
-        data.email is string &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() <= 120 &&
         data.displayName is string && data.displayName.size() <= 100 &&
         (data.role in ['admin', 'alumno', 'aprobador']) &&
         (data.status in ['active', 'pending', 'suspended']);
+    }
+
+    function areAllPermissionsFalse(perms) {
+      return perms is map &&
+        perms.keys().hasOnly(['canAccessClasses', 'canAccessChat', 'canAccessLibrary', 'canAccessCapital', 'canDownload']) &&
+        perms.get('canAccessClasses', false) == false &&
+        perms.get('canAccessChat', false) == false &&
+        perms.get('canAccessLibrary', false) == false &&
+        perms.get('canAccessCapital', false) == false &&
+        perms.get('canDownload', false) == false;
     }
 
     // Punto de prueba de conectividad pública
@@ -80,24 +94,33 @@ service cloud.firestore {
 
     // Colección de Usuarios y Perfiles de Alumno
     match /users/{userId} {
-      // Un usuario autenticado solo puede leer su propio perfil; el admin puede leer y listar todos
       allow get: if isSignedIn() && (isOwner(userId) || isBootstrappedAdmin());
       allow list: if isBootstrappedAdmin();
 
-      // Registro inicial: Cualquier usuario nuevo entra como 'alumno' y estado 'pending',
-      // excepto el Administrador configurado que se crea como 'admin' y 'active'.
-      allow create: if isSignedIn() && isOwner(userId) && isValidUserPayload(incoming()) && (
-        isBootstrappedAdmin() || (incoming().role == 'alumno' && incoming().status == 'pending')
+      // Registro inicial: Usuario nuevo entra como 'alumno', 'pending', sin privilegios ni permisos activos
+      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) && isValidUserPayload(incoming()) && (
+        isBootstrappedAdmin() || (
+          incoming().uid == userId &&
+          (!('email' in request.auth.token) || incoming().email == request.auth.token.email) &&
+          incoming().role == 'alumno' &&
+          incoming().status == 'pending' &&
+          (!('isMuted' in incoming()) || incoming().isMuted == false) &&
+          (!('permissions' in incoming()) || areAllPermissionsFalse(incoming().permissions)) &&
+          (!('photoURL' in incoming()) || (incoming().photoURL is string && incoming().photoURL.size() <= 500)) &&
+          incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'status', 'permissions', 'isMuted', 'createdAt', 'updatedAt'])
+        )
       );
 
-      // Actualizaciones:
-      // El administrador tiene control total para aprobar ('active'), suspender o cambiar roles.
-      // El alumno autenticado solo puede actualizar su displayName o photoURL, sin alterar su rol ni su estado.
+      // Actualizaciones: Admin tiene control total; el alumno solo puede editar displayName/photoURL sin cambiar uid/email/role/status
       allow update: if isBootstrappedAdmin() || (
+        isValidId(userId) &&
         isOwner(userId) &&
         isValidUserPayload(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
         incoming().role == existing().role &&
         incoming().status == existing().status &&
+        (!('photoURL' in incoming()) || (incoming().photoURL is string && incoming().photoURL.size() <= 500)) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
       );
 
@@ -105,26 +128,52 @@ service cloud.firestore {
     }
 
     // Clases en vivo y sesiones masterclass
-    // Lectura pública de la cartelera y temarios para prospective students y la comunidad.
-    // Creación y borrado exclusivo del Administrador; actualización permitida a Admin y Aprobador socio.
     match /classes/{classId} {
       allow get, list: if true;
-      allow create, delete: if isBootstrappedAdmin();
-      allow update: if isBootstrappedAdmin() || isApprover();
+      allow create, delete: if isValidId(classId) && isBootstrappedAdmin();
+      allow update: if (isValidId(classId) && isBootstrappedAdmin()) || (
+        isValidId(classId) &&
+        isApprover() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'partnerNotes', 'updatedAt']) &&
+        (incoming().status in ['aprobada', 'rechazada']) &&
+        incoming().approvedBy is string && incoming().approvedBy.size() <= 100 &&
+        incoming().partnerNotes is string && incoming().partnerNotes.size() <= 1000
+      );
     }
 
-    // Transmisión Streaming oficial del Admin (@AL-HADIQAINVEST) y acceso de Alumnos
+    // Transmisión Streaming oficial del Admin (@AL-HADIQAINVEST)
     match /live_broadcasts/{broadcastId} {
       allow get, list: if true;
-      allow create, update, delete: if isBootstrappedAdmin();
+      allow create, update, delete: if isValidId(broadcastId) && isBootstrappedAdmin();
     }
 
-    // Chat comunitario en tiempo real
-    // Lectura pública del feed del chat para fomentar la comunidad; creación restringida a usuarios activos autenticados.
+    // Chat comunitario en tiempo real (previene suplantación de rol admin/aprobador)
     match /chat_messages/{messageId} {
       allow get, list: if true;
-      allow create: if isActiveUser() && incoming().authorId == request.auth.uid;
-      allow update, delete: if isBootstrappedAdmin() || (isActiveUser() && existing().authorId == request.auth.uid);
+      allow create: if isValidId(messageId) &&
+        isActiveUser() &&
+        incoming().authorId == request.auth.uid &&
+        incoming().authorName is string && incoming().authorName.size() > 0 && incoming().authorName.size() <= 100 &&
+        incoming().text is string && incoming().text.size() > 0 && incoming().text.size() <= 800 &&
+        (
+          incoming().authorRole == 'alumno' ||
+          (incoming().authorRole == 'aprobador' && isApprover()) ||
+          (incoming().authorRole == 'admin' && isBootstrappedAdmin())
+        ) &&
+        (!('authorPhoto' in incoming()) || (incoming().authorPhoto is string && incoming().authorPhoto.size() <= 500)) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhoto', 'authorRole', 'text', 'attachment', 'createdAt']);
+
+      allow update: if isBootstrappedAdmin() || (
+        isValidId(messageId) &&
+        isActiveUser() &&
+        existing().authorId == request.auth.uid &&
+        incoming().authorId == existing().authorId &&
+        incoming().authorRole == existing().authorRole &&
+        incoming().text is string && incoming().text.size() > 0 && incoming().text.size() <= 800 &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt'])
+      );
+
+      allow delete: if isBootstrappedAdmin() || (isActiveUser() && existing().authorId == request.auth.uid);
     }
 
     // Ajustes globales del sistema (silencio global de chat, etc.)
@@ -134,15 +183,22 @@ service cloud.firestore {
     }
 
     // Biblioteca de libros y manuales de trading
-    // Catálogo visible públicamente; descarga protegida por permisos individuales y registro de auditoría.
     match /library_resources/{resourceId} {
       allow get, list: if true;
       allow write: if isBootstrappedAdmin();
     }
 
-    // Registro de auditoría de descargas (quién descargó qué recurso y fecha exacta)
+    // Registro de auditoría de descargas (inmutable y estricto en esquema)
     match /download_logs/{logId} {
-      allow create: if isActiveUser() && incoming().userId == request.auth.uid;
+      allow create: if isValidId(logId) &&
+        isActiveUser() &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'userName', 'userEmail', 'resourceId', 'resourceTitle']) &&
+        incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'resourceId', 'resourceTitle', 'category', 'downloadedAt', 'fileFormat', 'fileSize', 'signedTokenId', 'signedExpiresAt', 'securityScanVerified']) &&
+        incoming().userName is string && incoming().userName.size() <= 100 &&
+        incoming().userEmail is string && incoming().userEmail.size() <= 120 &&
+        incoming().resourceId is string && incoming().resourceId.size() <= 120 &&
+        incoming().resourceTitle is string && incoming().resourceTitle.size() <= 200;
       allow get, list: if isBootstrappedAdmin() || (isActiveUser() && existing().userId == request.auth.uid);
       allow update: if false; // Inmutable
       allow delete: if isBootstrappedAdmin();
@@ -152,76 +208,98 @@ service cloud.firestore {
     match /capital_progress/{userId} {
       allow get: if isActiveUser() && (isOwner(userId) || isBootstrappedAdmin());
       allow list: if isBootstrappedAdmin();
-      allow create, update: if isActiveUser() && isOwner(userId);
+      allow create, update: if isValidId(userId) && isActiveUser() && isOwner(userId);
       allow delete: if isBootstrappedAdmin();
     }
 
-    // Avisos y notificaciones en vivo
+    // Avisos y notificaciones en vivo (protegidos por audiencia/rol)
     match /notifications/{notificationId} {
-      allow get, list: if true;
-      allow create: if isActiveUser() || isBootstrappedAdmin();
+      allow get, list: if isBootstrappedAdmin() ||
+        existing().targetRole == 'all' ||
+        (isSignedIn() && existing().targetUserId == request.auth.uid);
+
+      // Solo admin emite avisos globales ('all'/'alumno'/'aprobador'); usuarios autenticados y aprobadores solo envían avisos a 'admin'
+      allow create: if (isValidId(notificationId) && isBootstrappedAdmin()) || (
+        isValidId(notificationId) &&
+        isSignedIn() &&
+        incoming().targetRole == 'admin' &&
+        incoming().keys().hasAll(['title', 'message', 'targetRole']) &&
+        incoming().keys().hasOnly(['title', 'message', 'targetRole', 'type', 'category', 'readBy', 'actionLabel', 'createdAt']) &&
+        incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 150 &&
+        incoming().message is string && incoming().message.size() > 0 && incoming().message.size() <= 1000
+      );
       allow update, delete: if isBootstrappedAdmin();
     }
 
-    // Registro de correos transaccionales entregados
+    // Registro de correos transaccionales entregados (creación restringida al Administrador)
     match /email_logs/{emailId} {
-      allow create: if isActiveUser() || isBootstrappedAdmin();
-      allow get, list: if isBootstrappedAdmin() || (isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.toEmail == request.auth.token.email));
+      allow create: if isValidId(emailId) && isBootstrappedAdmin();
+      allow get, list: if isBootstrappedAdmin() || (
+        isSignedIn() && (existing().userId == request.auth.uid || existing().toEmail == request.auth.token.email)
+      );
       allow update, delete: if isBootstrappedAdmin();
     }
 
     // Preferencias individuales de notificaciones y correo
     match /notification_preferences/{userId} {
       allow get, list: if isSignedIn() && (isOwner(userId) || isBootstrappedAdmin());
-      allow create, update: if isSignedIn() && (isOwner(userId) || isBootstrappedAdmin());
+      allow create, update: if isValidId(userId) && isSignedIn() && (isOwner(userId) || isBootstrappedAdmin());
       allow delete: if isBootstrappedAdmin();
     }
 
     // Registro inmutable de auditoría para acciones administrativas
     match /admin_audit_logs/{logId} {
-      allow get, list, create: if isBootstrappedAdmin();
+      allow get, list, create: if isValidId(logId) && isBootstrappedAdmin();
       allow update, delete: if false;
     }
 
-    // Buzón de Feedback, Sugerencias y Correcciones Integrales
+    // Eventos de seguridad y defensas
+    match /security_events/{eventId} {
+      allow get, list, create: if isValidId(eventId) && isBootstrappedAdmin();
+      allow update, delete: if false;
+    }
+
+    // Buzón de Feedback, Sugerencias y Correcciones Integrales (esquema validado y estado inicial bloqueado)
     match /feedback_reports/{reportId} {
-      // Cualquier usuario o visitante puede enviar feedback o reporte de corrección
-      allow create: if true;
-      // Lectura permitida al Administrador Maestro o al autor si está autenticado
-      allow get, list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      // Actualización (cambio de estado, respuesta del admin) y borrado exclusivo del Administrador
+      allow create: if isValidId(reportId) &&
+        incoming().keys().hasAll(['category', 'module', 'title', 'description', 'priority', 'userName', 'userEmail', 'status']) &&
+        incoming().keys().hasOnly(['category', 'module', 'title', 'description', 'stepsToReproduce', 'rating', 'priority', 'userId', 'userName', 'userEmail', 'userRole', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 180 &&
+        incoming().description is string && incoming().description.size() > 0 && incoming().description.size() <= 2500 &&
+        incoming().userName is string && incoming().userName.size() <= 100 &&
+        incoming().userEmail is string && incoming().userEmail.size() <= 120 &&
+        incoming().status == 'pendiente' &&
+        (!('userId' in incoming()) || incoming().userId == null || (isSignedIn() && incoming().userId == request.auth.uid));
+      allow get, list: if isBootstrappedAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow update, delete: if isBootstrappedAdmin();
     }
 
     // SOC EXCAISRES: Detección y Respuesta Autónoma a Amenazas (SOAR)
     match /soc_incidents/{incidentId} {
-      // El motor autónomo de mitigación puede registrar eventos de amenaza detectados
-      allow create: if true;
-      // Lectura, listado y gestión exclusiva para el Administrador Maestro
+      allow create: if isValidId(incidentId) &&
+        incoming().keys().hasAll(['id', 'timestamp', 'attackVector', 'severity', 'sourceIp', 'mitigationAction', 'status', 'details']) &&
+        incoming().keys().hasOnly(['id', 'timestamp', 'attackVector', 'severity', 'sourceIp', 'sourceFingerprint', 'targetEndpoint', 'payloadSample', 'mitigationAction', 'status', 'autoResponseMs', 'details', 'userAgent']) &&
+        incoming().details is string && incoming().details.size() <= 500 &&
+        (!('payloadSample' in incoming()) || (incoming().payloadSample is string && incoming().payloadSample.size() <= 200));
       allow get, list, update, delete: if isBootstrappedAdmin();
     }
 
     match /soc_settings/{settingId} {
-      // Políticas del SOC legibles para calibración defensiva
-      allow get: if true;
-      // Modificación exclusiva por el Administrador Maestro
-      allow list, create, update, delete: if isBootstrappedAdmin();
+      allow get, list, create, update, delete: if isBootstrappedAdmin();
     }
 
     match /soc_blocklist/{blockId} {
-      // Verificación rápida de estado de cuarentena
-      allow get: if true;
-      // Gestión y listado de entidades en cuarentena exclusivo para el Administrador
-      allow list, create, update, delete: if isBootstrappedAdmin();
+      allow get, list, create, update, delete: if isBootstrappedAdmin();
     }
 
     // Logs de autenticación de Firebase para monitoreo continuo por SOC EXCAISRES
     match /firebase_auth_logs/{logId} {
-      // Permite registrar eventos de autenticación (incluyendo intentos fallidos) desde la app
-      allow create: if true;
-      // Lectura, monitoreo en vivo, marcado de mitigación y limpieza exclusivo del Administrador
+      allow create: if isValidId(logId) &&
+        incoming().keys().hasAll(['id', 'timestamp', 'sourceIp', 'outcome']) &&
+        incoming().keys().hasOnly(['id', 'timestamp', 'email', 'sourceIp', 'errorCode', 'errorMessage', 'provider', 'userAgent', 'outcome', 'mitigated', 'detectedPattern']) &&
+        incoming().sourceIp is string && incoming().sourceIp.size() <= 64 &&
+        (incoming().outcome in ['FAILED', 'SUCCESS', 'BLOCKED']);
       allow get, list, update, delete: if isBootstrappedAdmin();
     }
   }
 }
-

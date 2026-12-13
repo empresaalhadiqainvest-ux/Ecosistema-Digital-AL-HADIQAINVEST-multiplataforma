@@ -8,14 +8,22 @@ import compression from 'compression';
 import { WebSocketServer, WebSocket } from 'ws';
 import { secretVault } from './server/secretVault';
 import {
+  AuthenticatedRequest,
   clearHardenedSessionCookies,
+  containsThreatPayload,
+  isTrustedOrigin,
   owaspInputGuardMiddleware,
   parseCookies,
+  requireAdminUser,
+  requireAuthenticatedUser,
   revokeSessionJwt,
   runRealSecurityAudit,
   setHardenedSessionCookies,
+  signDownloadToken,
   signSessionJwt,
   verifyCsrfDoubleSubmit,
+  verifyDownloadToken,
+  verifyFirebaseIdToken,
   verifySessionJwt,
 } from './server/securityEngine';
 import { observability } from './server/observabilityEngine';
@@ -31,9 +39,11 @@ import {
   mentorChatSchema,
   rotateKeysSchema,
   selfHealSchema,
+  signedDownloadUrlSchema,
   streamSecurityTokenSchema,
   streamVerifyTokenSchema,
   validateBody,
+  verifyDownloadTokenSchema,
   verifyRestoreSchema,
 } from './server/validationSchemas';
 
@@ -62,8 +72,21 @@ app.use(compression({
 // Trazabilidad distribuida (X-Trace-Id / X-Request-Id) y métricas en tiempo real
 app.use(observability.middleware);
 
-// Habilitar CORS con credenciales y parser seguro de cuerpos JSON / URL-encoded
-app.use(cors({ origin: true, credentials: true }));
+// Habilitar CORS estricto por lista blanca de orígenes verificados y parser seguro JSON / URL-encoded
+app.use((req, res, next) => {
+  const originHeader = req.headers.origin;
+  const corsMiddleware = cors({
+    origin: (origin, callback) => {
+      if (!origin || isTrustedOrigin(origin, req.headers.host)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
+    credentials: Boolean(originHeader && isTrustedOrigin(originHeader, req.headers.host)),
+  });
+  corsMiddleware(req, res, next);
+});
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
@@ -124,14 +147,19 @@ app.use((req, res, next) => {
     ].join('; ')
   );
 
-  // Redirigir tráfico HTTP a HTTPS en entornos remotos / producción
+  // Redirigir tráfico HTTP a HTTPS validando Host y ruta segura (anti Host Header / Open Redirect)
   const forwardedProto = req.headers['x-forwarded-proto'];
   const isHttps = req.secure || forwardedProto === 'https';
-  const host = req.headers.host || '';
-  const isLocalhost = host.startsWith('localhost') || host.startsWith('127.0.0.1') || host.startsWith('0.0.0.0');
+  const rawHost = (req.headers.host || '').trim();
+  const isValidHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost);
+  const isLocalhost =
+    rawHost.startsWith('localhost') || rawHost.startsWith('127.0.0.1') || rawHost.startsWith('0.0.0.0');
 
   if (!isHttps && !isLocalhost && forwardedProto === 'http') {
-    return res.redirect(301, `https://${host}${req.originalUrl}`);
+    if (!isValidHost || !req.originalUrl.startsWith('/') || req.originalUrl.startsWith('//')) {
+      return res.status(400).json({ error: 'Cabecera Host o ruta de redirección inválida.' });
+    }
+    return res.redirect(301, `https://${rawHost}${req.originalUrl}`);
   }
 
   next();
@@ -200,7 +228,7 @@ app.get('/api/health/ready', (_req, res) => {
   });
 });
 
-app.get('/api/health/deep', (_req, res) => {
+app.get('/api/health/deep', requireAdminUser, (_req, res) => {
   const metrics = observability.getMetricsSnapshot(wss.clients.size);
   const vault = secretVault.getPublicStatus();
   const backups = backupService.listSnapshots();
@@ -267,11 +295,24 @@ app.get('/api/v1/platform/capabilities', (_req, res) => {
   });
 });
 
-// Gestión segura de sesiones: Zod + JWT firmado HS256 + Cookies HttpOnly/Secure/SameSite=Strict + CSRF Token
-app.post('/api/v1/auth/session', validateBody(authSessionSchema), (req, res) => {
-  const { uid, role, email } = req.body;
+// Gestión segura de sesiones: Verifica Firebase ID Token RS256 real -> emite JWT firmado HS256 + Cookies HttpOnly/Secure/SameSite=Strict + CSRF Token
+app.post('/api/v1/auth/session', validateBody(authSessionSchema), async (req, res) => {
+  const { idToken } = req.body as { idToken: string };
+  const verified = await verifyFirebaseIdToken(idToken);
+  if (!verified.valid || !verified.principal) {
+    return res.status(401).json({
+      error: 'Credencial de identidad Firebase rechazada.',
+      code: verified.reason || 'INVALID_FIREBASE_TOKEN',
+    });
+  }
+
   const csrfToken = crypto.randomBytes(24).toString('hex');
-  const { token, claims } = signSessionJwt(uid, role, email, 3600);
+  const { token, claims } = signSessionJwt(
+    verified.principal.uid,
+    verified.principal.role,
+    verified.principal.email,
+    3600
+  );
 
   setHardenedSessionCookies(req, res, token, csrfToken, 3600);
   return res.json({
@@ -315,7 +356,7 @@ app.get('/api/v1/auth/session/verify', (req, res) => {
 
 app.post('/api/v1/auth/session/revoke', (req, res) => {
   const cookies = parseCookies(req.headers.cookie);
-  if (cookies.alhadiqa_csrf && !verifyCsrfDoubleSubmit(req)) {
+  if (cookies.alhadiqa_sid && !verifyCsrfDoubleSubmit(req)) {
     return res.status(403).json({ error: 'Fallo de validación CSRF.' });
   }
   if (cookies.alhadiqa_sid) {
@@ -324,40 +365,72 @@ app.post('/api/v1/auth/session/revoke', (req, res) => {
       revokeSessionJwt(check.claims.jti);
     }
   }
+  const bearer = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (bearer) {
+    const bearerCheck = verifySessionJwt(bearer);
+    if (bearerCheck.valid && bearerCheck.claims?.jti) {
+      revokeSessionJwt(bearerCheck.claims.jti);
+    }
+  }
   clearHardenedSessionCookies(req, res);
   return res.json({ revoked: true });
 });
 
-// Observabilidad Centralizada y Auto-Healing
-app.get('/api/v1/observability/metrics', (_req, res) => {
+// Enlaces firmados en servidor para descargas autorizadas de biblioteca (sin secretos en el cliente)
+app.post(
+  '/api/v1/library/signed-url',
+  requireAuthenticatedUser,
+  validateBody(signedDownloadUrlSchema),
+  (req: AuthenticatedRequest, res) => {
+    const { resourceId, ttlMinutes } = req.body as { resourceId: string; ttlMinutes?: number };
+    const signed = signDownloadToken(resourceId, req.authUser!.uid, ttlMinutes ?? 15);
+    return res.json(signed);
+  }
+);
+
+app.post(
+  '/api/v1/library/verify-url',
+  requireAuthenticatedUser,
+  validateBody(verifyDownloadTokenSchema),
+  (req: AuthenticatedRequest, res) => {
+    const { token } = req.body as { token: string };
+    const verification = verifyDownloadToken(token, req.authUser!.uid);
+    return res.status(verification.valid ? 200 : 403).json(verification);
+  }
+);
+
+// Observabilidad Centralizada y Auto-Healing (Protegido por RBAC Admin)
+app.get('/api/v1/observability/metrics', requireAdminUser, (_req, res) => {
   res.json(observability.getMetricsSnapshot(wss.clients.size));
 });
 
-app.post('/api/v1/observability/self-heal', validateBody(selfHealSchema, true), (req, res) => {
+app.post('/api/v1/observability/self-heal', requireAdminUser, validateBody(selfHealSchema, true), (req, res) => {
   const trigger = req.body?.trigger || 'manual-diagnostic-trigger';
   const event = observability.executeSelfHealing(trigger);
   res.json({ ok: true, event });
 });
 
-// Auditoría de Seguridad SAST/SCA/PoLP y Rotación de Secretos
-app.get('/api/v1/security/audit', (_req, res) => {
+// Auditoría de Seguridad SAST/SCA/PoLP y Rotación de Secretos (Protegido por RBAC Admin)
+app.get('/api/v1/security/audit', requireAdminUser, (_req, res) => {
   res.json(runRealSecurityAudit());
 });
 
-app.post('/api/v1/security/rotate-keys', validateBody(rotateKeysSchema, true), (req, res) => {
+app.post('/api/v1/security/rotate-keys', requireAdminUser, validateBody(rotateKeysSchema, true), (req, res) => {
   const reason = req.body?.reason || 'admin-manual-rotation';
   const status = secretVault.rotateKeys(reason);
   res.json({ rotated: true, vault: status });
 });
 
-// Copias de Seguridad Automatizadas e Inmutables + Prueba de Restauración Aislada
-app.get('/api/v1/backups/snapshots', (_req, res) => {
+// Copias de Seguridad Automatizadas e Inmutables + Prueba de Restauración Aislada (Protegido por RBAC Admin)
+app.get('/api/v1/backups/snapshots', requireAdminUser, (_req, res) => {
   res.json({
     snapshots: backupService.listSnapshots(),
   });
 });
 
-app.post('/api/v1/backups/create', (_req, res) => {
+app.post('/api/v1/backups/create', requireAdminUser, (_req, res) => {
   const snapshot = backupService.createImmutableSnapshot(
     {
       vault: secretVault.getPublicStatus(),
@@ -372,7 +445,7 @@ app.post('/api/v1/backups/create', (_req, res) => {
   res.json({ created: true, snapshot });
 });
 
-app.post('/api/v1/backups/verify-restore', validateBody(verifyRestoreSchema, true), (req, res) => {
+app.post('/api/v1/backups/verify-restore', requireAdminUser, validateBody(verifyRestoreSchema, true), (req, res) => {
   const { snapshotId } = req.body;
   const result = backupService.verifyRestoreInIsolatedSandbox(snapshotId);
   res.status(result.status === 'VERIFIED_CLEAN' ? 200 : 500).json(result);
@@ -915,57 +988,78 @@ app.post('/api/gemini/chat/stream', validateBody(mentorChatSchema), handleMentor
 app.post('/api/mentor/chat', validateBody(mentorChatSchema), handleMentorChat);
 app.post('/api/gemini/chat', validateBody(mentorChatSchema), handleMentorChat);
 
-// Emisión de token efímero firmado con HMAC-SHA256 para proteger transmisiones en vivo (TLS 1.3 + AES-256-GCM / DTLS-SRTP)
-app.post('/api/stream/security-token', validateBody(streamSecurityTokenSchema), (req, res) => {
-  const now = Date.now();
-  const { classId, hostUid, keyFingerprint } = req.body;
+// Emisión de token efímero firmado con HMAC-SHA256 para proteger transmisiones en vivo (requiere usuario autenticado)
+app.post(
+  '/api/stream/security-token',
+  requireAuthenticatedUser,
+  validateBody(streamSecurityTokenSchema),
+  (req: AuthenticatedRequest, res) => {
+    const now = Date.now();
+    const { classId, hostUid, keyFingerprint } = req.body;
+    const verifiedUid =
+      req.authUser!.role === 'admin' && hostUid ? hostUid : req.authUser!.uid;
 
-  const sessionId = `sec-stream-${now.toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
-  const issuedAt = new Date(now).toISOString();
-  const expiresAt = new Date(now + 1000 * 60 * 120).toISOString(); // 2 horas de validez
-  const canonical = `${sessionId}:${classId}:${hostUid || 'host'}:${keyFingerprint || 'aes256'}:${expiresAt}`;
-  const signature = crypto
-    .createHmac('sha256', secretVault.getStreamHmacSecret())
-    .update(canonical)
-    .digest('hex');
+    const sessionId = `sec-stream-${now.toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    const issuedAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + 1000 * 60 * 120).toISOString(); // 2 horas de validez
+    const canonical = `${sessionId}:${classId}:${verifiedUid}:${keyFingerprint || 'aes256'}:${expiresAt}`;
+    const signature = crypto
+      .createHmac('sha256', secretVault.getStreamHmacSecret())
+      .update(canonical)
+      .digest('hex');
 
-  return res.json({
-    sessionId,
-    classId,
-    signature,
-    issuedAt,
-    expiresAt,
-    cipherSuite: 'TLS-1.3 / DTLS-SRTP / AES-256-GCM',
-    algorithm: 'HMAC-SHA256',
-  });
-});
-
-// Verificación criptográfica en tiempo constante de token de sala en vivo
-app.post('/api/stream/verify-token', validateBody(streamVerifyTokenSchema), (req, res) => {
-  const { sessionId, classId, hostUid, keyFingerprint, expiresAt, signature } = req.body;
-
-  if (Date.now() > new Date(expiresAt).getTime()) {
-    return res.status(401).json({ valid: false, reason: 'Token de transmisión expirado.' });
+    return res.json({
+      sessionId,
+      classId,
+      hostUid: verifiedUid,
+      signature,
+      issuedAt,
+      expiresAt,
+      cipherSuite: 'TLS-1.3 / DTLS-SRTP / AES-256-GCM',
+      algorithm: 'HMAC-SHA256',
+    });
   }
+);
 
-  const canonical = `${sessionId}:${classId}:${hostUid || 'host'}:${keyFingerprint || 'aes256'}:${expiresAt}`;
-  const expected = crypto
-    .createHmac('sha256', secretVault.getStreamHmacSecret())
-    .update(canonical)
-    .digest('hex');
+// Verificación criptográfica en tiempo constante de token de sala en vivo (requiere usuario autenticado)
+app.post(
+  '/api/stream/verify-token',
+  requireAuthenticatedUser,
+  validateBody(streamVerifyTokenSchema),
+  (req, res) => {
+    const { sessionId, classId, hostUid, keyFingerprint, expiresAt, signature } = req.body;
 
-  const sigBuf = Buffer.from(String(signature), 'utf8');
-  const expBuf = Buffer.from(expected, 'utf8');
-  const valid = sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+    if (Date.now() > new Date(expiresAt).getTime()) {
+      return res.status(401).json({ valid: false, reason: 'Token de transmisión expirado.' });
+    }
 
-  return res.status(valid ? 200 : 403).json({ valid });
-});
+    const canonical = `${sessionId}:${classId}:${hostUid || 'host'}:${keyFingerprint || 'aes256'}:${expiresAt}`;
+    const expected = crypto
+      .createHmac('sha256', secretVault.getStreamHmacSecret())
+      .update(canonical)
+      .digest('hex');
 
-// Setup WebSocket server protegido contra floods, payloads gigantes e inyecciones para transmisiones/mentor en vivo
+    const sigBuf = Buffer.from(String(signature), 'utf8');
+    const expBuf = Buffer.from(expected, 'utf8');
+    const valid = sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+
+    return res.status(valid ? 200 : 403).json({ valid });
+  }
+);
+
+// Setup WebSocket server protegido contra CSWSH (Origin allowlist), floods, payloads gigantes e inyecciones
 const wss = new WebSocketServer({
   server,
   path: '/api/gemini/live',
   maxPayload: 32 * 1024, // 32 KB máx por mensaje
+  verifyClient: (info, done) => {
+    const origin = info.origin || info.req.headers.origin;
+    if (!origin || isTrustedOrigin(origin, info.req.headers.host)) {
+      done(true);
+    } else {
+      done(false, 403, 'Untrusted WebSocket origin');
+    }
+  },
 });
 
 wss.on('connection', async (clientWs: WebSocket) => {
@@ -994,18 +1088,19 @@ wss.on('connection', async (clientWs: WebSocket) => {
       messageTimestamps.push(now);
 
       const rawStr = data.toString();
-      const lower = rawStr.toLowerCase();
-      if (
-        lower.includes('<script') ||
-        lower.includes('javascript:') ||
-        lower.includes('union select') ||
-        lower.includes('$where')
-      ) {
+      const rawThreat = containsThreatPayload(rawStr);
+      if (rawThreat.blocked) {
         clientWs.close(1008, 'Malicious payload blocked');
         return;
       }
 
       const payload = JSON.parse(rawStr);
+      const parsedThreat = containsThreatPayload(payload);
+      if (parsedThreat.blocked) {
+        clientWs.close(1008, 'Malicious payload blocked');
+        return;
+      }
+
       if (payload.text && typeof payload.text === 'string') {
         const reply = generateInstitutionalMentorResponse(payload.text.slice(0, 2000));
         if (clientWs.readyState === WebSocket.OPEN) {

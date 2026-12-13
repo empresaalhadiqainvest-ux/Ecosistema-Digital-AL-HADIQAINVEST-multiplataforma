@@ -11,9 +11,20 @@ const LOGO_BADGE = 'AL-HADIQA INVEST · ACADEMIA & CAPITAL';
 const SENDER_EMAIL = 'empresaalhadiqainvest@gmail.com';
 const SENDER_NAME = 'Sr.smith (Carlos Smith Zambrano) · CEO Fundador';
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // --- HTML EMAIL BUILDERS ---
 
 export function buildWelcomeEmailHtml(toName: string, toEmail: string): string {
+  const safeName = escapeHtml(toName);
+  const safeEmail = escapeHtml(toEmail);
   return `
 <!DOCTYPE html>
 <html>
@@ -31,14 +42,14 @@ export function buildWelcomeEmailHtml(toName: string, toEmail: string): string {
           <tr>
             <td style="padding: 30px 40px 20px; border-bottom: 1px solid rgba(245, 158, 11, 0.2); text-align: center; background-color: #0b1120;">
               <span style="font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #f59e0b; font-weight: 700; display: block; margin-bottom: 8px;">${LOGO_BADGE}</span>
-              <h1 style="margin: 0; font-size: 24px; color: #ffffff; font-weight: 800;">¡Bienvenido a la Academia, ${toName}! 🎓</h1>
+              <h1 style="margin: 0; font-size: 24px; color: #ffffff; font-weight: 800;">¡Bienvenido a la Academia, ${safeName}! 🎓</h1>
             </td>
           </tr>
 
           <!-- Body -->
           <tr>
             <td style="padding: 35px 40px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
-              <p style="margin-top: 0;">Estimado <strong>${toName}</strong> (${toEmail}):</p>
+              <p style="margin-top: 0;">Estimado <strong>${safeName}</strong> (${safeEmail}):</p>
               
               <p>Te doy la más cordial bienvenida a <strong>AL-HADIQA INVEST</strong>. Has ingresado a un entorno formativo de alto rendimiento enfocado en tres pilares: <strong>Trading Institucional (Smart Money Concepts)</strong>, <strong>Educación Financiera (Al-Hadiqa Capital)</strong> y <strong>Desarrollo Personal de Élite</strong>.</p>
 
@@ -100,12 +111,17 @@ export function buildLiveClassEmailHtml(params: {
   category: string;
   streamUrl?: string;
 }): string {
+  const safeName = escapeHtml(params.toName);
+  const safeTitle = escapeHtml(params.classTitle);
+  const safeInstructor = escapeHtml(params.instructor);
+  const safeScheduledAt = escapeHtml(params.scheduledAt);
+  const safeCategory = escapeHtml(params.category);
   return `
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Aviso de Clase en Vivo: ${params.classTitle}</title>
+  <title>Aviso de Clase en Vivo: ${safeTitle}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #070b14; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #070b14; padding: 40px 15px;">
@@ -126,7 +142,7 @@ export function buildLiveClassEmailHtml(params: {
           <!-- Body -->
           <tr>
             <td style="padding: 35px 40px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
-              <p style="margin-top: 0;">Hola <strong>${params.toName}</strong>:</p>
+              <p style="margin-top: 0;">Hola <strong>${safeName}</strong>:</p>
               
               <p>Te informamos que una nueva clase institucional está programada o comenzando en vivo dentro de la plataforma:</p>
 
@@ -134,13 +150,13 @@ export function buildLiveClassEmailHtml(params: {
               <table width="100%" cellpadding="0" cellspacing="0" style="background-color: rgba(15, 23, 42, 0.9); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; margin: 20px 0; padding: 20px;">
                 <tr>
                   <td>
-                    <span style="font-size: 11px; color: #f59e0b; font-weight: 700; text-transform: uppercase;">Categoría: ${params.category}</span>
-                    <h2 style="margin: 6px 0 10px; font-size: 18px; color: #ffffff;">${params.classTitle}</h2>
+                    <span style="font-size: 11px; color: #f59e0b; font-weight: 700; text-transform: uppercase;">Categoría: ${safeCategory}</span>
+                    <h2 style="margin: 6px 0 10px; font-size: 18px; color: #ffffff;">${safeTitle}</h2>
                     <p style="margin: 0 0 6px; font-size: 14px; color: #94a3b8;">
-                      👨‍🏫 <strong>Instructor:</strong> ${params.instructor}
+                      👨‍🏫 <strong>Instructor:</strong> ${safeInstructor}
                     </p>
                     <p style="margin: 0; font-size: 14px; color: #10b981;">
-                      🕒 <strong>Horario:</strong> ${params.scheduledAt}
+                      🕒 <strong>Horario:</strong> ${safeScheduledAt}
                     </p>
                   </td>
                 </tr>
@@ -188,12 +204,18 @@ export function buildNewContentEmailHtml(params: {
   description: string;
   format?: string;
 }): string {
+  const safeName = escapeHtml(params.toName);
+  const safeTitle = escapeHtml(params.contentTitle);
+  const safeCategory = escapeHtml(params.category);
+  const safeAuthor = escapeHtml(params.author);
+  const safeDesc = escapeHtml(params.description);
+  const safeFormat = escapeHtml(params.format || 'PDF Oficial');
   return `
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Nuevo Contenido Publicado: ${params.contentTitle}</title>
+  <title>Nuevo Contenido Publicado: ${safeTitle}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #070b14; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #070b14; padding: 40px 15px;">
@@ -212,7 +234,7 @@ export function buildNewContentEmailHtml(params: {
           <!-- Body -->
           <tr>
             <td style="padding: 35px 40px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
-              <p style="margin-top: 0;">Estimado <strong>${params.toName}</strong>:</p>
+              <p style="margin-top: 0;">Estimado <strong>${safeName}</strong>:</p>
               
               <p>Te informamos que se ha incorporado un nuevo recurso formativo a la plataforma oficial:</p>
 
@@ -221,14 +243,14 @@ export function buildNewContentEmailHtml(params: {
                 <tr>
                   <td>
                     <span style="background-color: rgba(16, 185, 129, 0.15); color: #10b981; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;">
-                      ${params.category} · ${params.format || 'PDF Oficial'}
+                      ${safeCategory} · ${safeFormat}
                     </span>
-                    <h2 style="margin: 10px 0 6px; font-size: 18px; color: #ffffff;">${params.contentTitle}</h2>
+                    <h2 style="margin: 10px 0 6px; font-size: 18px; color: #ffffff;">${safeTitle}</h2>
                     <p style="margin: 0 0 10px; font-size: 13px; color: #f59e0b;">
-                      ✍️ <strong>Autor:</strong> ${params.author}
+                      ✍️ <strong>Autor:</strong> ${safeAuthor}
                     </p>
                     <p style="margin: 0; font-size: 14px; color: #94a3b8; line-height: 1.5;">
-                      ${params.description}
+                      ${safeDesc}
                     </p>
                   </td>
                 </tr>
@@ -274,6 +296,9 @@ export function buildPermissionChangeEmailHtml(params: {
   assignedCapitalCount: number;
   notes?: string;
 }): string {
+  const safeName = escapeHtml(params.toName);
+  const safeStatus = escapeHtml(params.status);
+  const safeNotes = params.notes ? escapeHtml(params.notes) : '';
   return `
 <!DOCTYPE html>
 <html>
@@ -298,7 +323,7 @@ export function buildPermissionChangeEmailHtml(params: {
           <!-- Body -->
           <tr>
             <td style="padding: 35px 40px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
-              <p style="margin-top: 0;">Hola <strong>${params.toName}</strong>:</p>
+              <p style="margin-top: 0;">Hola <strong>${safeName}</strong>:</p>
               
               <p>El administrador <strong>Sr.smith (Carlos Smith Zambrano)</strong> ha actualizado los permisos y el estado de tu cuenta institucional:</p>
 
@@ -307,7 +332,7 @@ export function buildPermissionChangeEmailHtml(params: {
                 <tr>
                   <td style="padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px;">Estado de Cuenta:</td>
                   <td style="padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px; font-weight: 700; color: ${params.status === 'active' ? '#10b981' : '#f59e0b'};">
-                    ${params.status === 'active' ? '● Activo (Aprobado)' : '⏳ ' + params.status}
+                    ${params.status === 'active' ? '● Activo (Aprobado)' : '⏳ ' + safeStatus}
                   </td>
                 </tr>
                 <tr>
@@ -319,21 +344,21 @@ export function buildPermissionChangeEmailHtml(params: {
                 <tr>
                   <td style="padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px;">Libros Asignados:</td>
                   <td style="padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px; font-weight: 700; color: #f59e0b;">
-                    📚 ${params.assignedBooksCount} títulos autorizados
+                    📚 ${Number(params.assignedBooksCount) || 0} títulos autorizados
                   </td>
                 </tr>
                 <tr>
                   <td style="padding: 8px 12px; font-size: 14px;">Módulos Al-Hadiqa Capital:</td>
                   <td style="padding: 8px 12px; font-size: 14px; font-weight: 700; color: #93c5fd;">
-                    🏛️ ${params.assignedCapitalCount} módulos habilitados
+                    🏛️ ${Number(params.assignedCapitalCount) || 0} módulos habilitados
                   </td>
                 </tr>
               </table>
 
               ${
-                params.notes
+                safeNotes
                   ? `<p style="background: rgba(245, 158, 11, 0.1); padding: 12px; border-radius: 6px; font-size: 13px; color: #fde68a;">
-                       <strong>Nota del Administrador:</strong> ${params.notes}
+                       <strong>Nota del Administrador:</strong> ${safeNotes}
                      </p>`
                   : ''
               }
@@ -470,7 +495,7 @@ export async function dispatchTransactionalEmail(params: DispatchEmailParams): P
             : params.templateType === 'bienvenida'
             ? 'bienvenida'
             : 'sistema',
-        targetRole: 'all',
+        targetRole: params.userId === 'admin_master_soc' ? 'admin' : (params.userId ? 'alumno' : 'all'),
         targetUserId: params.userId,
         type: params.templateType === 'clase_en_vivo' ? 'urgent' : 'info',
         readBy: [],

@@ -7,14 +7,11 @@ export { extractNormalizedClientIp } from './rateLimiter';
  */
 export const authSessionSchema = z
   .object({
-    uid: z
+    idToken: z
       .string()
       .trim()
-      .min(2, 'UID demasiado corto')
-      .max(128, 'UID excede longitud permitida')
-      .regex(/^[a-zA-Z0-9._:@-]+$/, 'UID contiene caracteres no permitidos'),
-    role: z.enum(['admin', 'aprobador', 'alumno']).optional().default('alumno'),
-    email: z.string().trim().email('Correo electrónico inválido').max(120).optional(),
+      .min(20, 'Firebase ID Token inválido')
+      .max(8192, 'Token excede longitud permitida'),
   })
   .strict();
 
@@ -102,6 +99,24 @@ export const streamVerifyTokenSchema = z
       .string()
       .trim()
       .regex(/^[a-f0-9]{64}$/i, 'Firma HMAC-SHA256 malformada'),
+  })
+  .strict();
+
+export const signedDownloadUrlSchema = z
+  .object({
+    resourceId: z
+      .string()
+      .trim()
+      .min(1, 'resourceId es obligatorio')
+      .max(120)
+      .regex(/^[a-zA-Z0-9_.:-]+$/, 'Formato de resourceId inválido'),
+    ttlMinutes: z.number().int().min(1).max(60).optional().default(15),
+  })
+  .strict();
+
+export const verifyDownloadTokenSchema = z
+  .object({
+    token: z.string().trim().min(10, 'Token inválido').max(2048),
   })
   .strict();
 

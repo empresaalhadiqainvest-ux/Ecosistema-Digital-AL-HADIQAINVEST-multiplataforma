@@ -17,7 +17,11 @@ export function getOrCreateCsrfToken(): string {
     }
     return token;
   } catch {
-    return 'fallback-secure-csrf-' + Math.random().toString(36).substring(2);
+    const array = new Uint8Array(24);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(array);
+    }
+    return Array.from(array, (byte) => byte.toString(16).padStart(2, '0')).join('');
   }
 }
 
@@ -27,7 +31,7 @@ export function validateCsrfToken(submittedToken: string): boolean {
     if (!currentToken || !submittedToken) return false;
     return currentToken === submittedToken;
   } catch {
-    return true; // En entornos restrictivos de storage
+    return false;
   }
 }
 

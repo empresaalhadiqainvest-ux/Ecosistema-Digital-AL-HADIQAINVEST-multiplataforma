@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { doc, onSnapshot, collection, query, orderBy, limit } from 'firebase/firestore';
+import { doc, onSnapshot, collection, query, where, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Radio, ExternalLink, X, BellRing } from 'lucide-react';
 
@@ -15,6 +15,24 @@ export interface LiveAlertBannerItem {
   url: string;
   isLive: boolean;
   detectedAt: string;
+}
+
+function sanitizeAlertUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
 }
 
 function playNotificationTone() {
@@ -127,7 +145,7 @@ export const LiveStreamMonitorBanner: React.FC = () => {
                 data.title ||
                 data.description ||
                 'AL-HADIQA Capital acaba de emitir contenido nuevo en TikTok. Únete ahora.',
-              url: data.youtubeUrl || TIKTOK_LIVE_URL,
+              url: sanitizeAlertUrl(data.youtubeUrl, TIKTOK_LIVE_URL),
               isLive: Boolean(data.isLive || data.status === 'en_vivo'),
               detectedAt: data.updatedAt || new Date().toISOString(),
             },
@@ -140,8 +158,8 @@ export const LiveStreamMonitorBanner: React.FC = () => {
       }
     );
 
-    // 2. Escuchar nuevas notificaciones emitidas en Firestore mientras el usuario navega
-    const notifQuery = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(3));
+    // 2. Escuchar nuevas notificaciones públicas emitidas en Firestore mientras el usuario navega
+    const notifQuery = query(collection(db, 'notifications'), where('targetRole', '==', 'all'), limit(20));
     const unsubNotifs = onSnapshot(
       notifQuery,
       (snapshot) => {
@@ -160,13 +178,14 @@ export const LiveStreamMonitorBanner: React.FC = () => {
             };
             if (d.type === 'class' || (d.title && (d.title.includes('TikTok') || d.title.includes('EN VIVO')))) {
               const isTikTok = Boolean(d.title?.includes('TikTok') || d.message?.includes('@alhadiqa.capital'));
+              const fallbackUrl = isTikTok ? TIKTOK_LIVE_URL : '#streaming';
               triggerAlert(
                 {
                   id: `fs-notif-${change.doc.id}`,
                   platform: isTikTok ? 'tiktok' : 'youtube',
                   title: d.title || '🔴 Nueva Transmisión en Vivo',
                   message: d.message || 'Se ha iniciado una nueva transmisión oficial.',
-                  url: d.actionUrl || d.link || (isTikTok ? TIKTOK_LIVE_URL : '#streaming'),
+                  url: sanitizeAlertUrl(d.actionUrl || d.link, fallbackUrl),
                   isLive: true,
                   detectedAt: new Date().toISOString(),
                 },

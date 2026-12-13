@@ -4,6 +4,7 @@
  * validación estricta de URLs de streaming (anti-XSS/hijacking) y conexión con SOC EXCAISRES.
  */
 
+import { auth } from '../firebase';
 import { socService } from './socService';
 
 export interface StreamSecuritySession {
@@ -43,6 +44,12 @@ const TRUSTED_STREAM_HOSTS = [
   'fb.watch',
 ];
 
+function generateSecureSessionSuffix(): string {
+  const bytes = new Uint8Array(6);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function bufferToHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer))
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -76,7 +83,7 @@ export async function initializeEncryptedBroadcastSession(
   hostUid?: string
 ): Promise<StreamSecuritySession> {
   const subtle = window.crypto?.subtle;
-  const sessionId = `sec-stream-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const sessionId = `sec-stream-${Date.now().toString(36)}-${generateSecureSessionSuffix()}`;
 
   if (!subtle) {
     throw new Error('WebCrypto API no disponible en este navegador para cifrado AES-256-GCM.');
@@ -94,7 +101,7 @@ export async function initializeEncryptedBroadcastSession(
   const digest = await subtle.digest('SHA-256', rawKey);
   const keyFingerprint = bufferToHex(digest).slice(0, 24).toUpperCase();
 
-  // 3. Solicitar firma HMAC-SHA256 al backend (/api/stream/security-token)
+  // 3. Solicitar firma HMAC-SHA256 al backend autenticado (/api/stream/security-token)
   let hmacSignature = '';
   let issuedAt = new Date().toISOString();
   let expiresAt = new Date(Date.now() + 1000 * 60 * 120).toISOString();
@@ -102,12 +109,19 @@ export async function initializeEncryptedBroadcastSession(
   let verifiedByServer = false;
 
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+
     const response = await fetch('/api/stream/security-token', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
+      credentials: 'include',
       body: JSON.stringify({
         classId,
-        hostUid: hostUid || 'admin-host',
+        hostUid: hostUid || auth.currentUser?.uid || 'admin-host',
         keyFingerprint,
       }),
     });

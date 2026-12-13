@@ -229,7 +229,7 @@ export const LiveClassesSection: React.FC = () => {
   const handleConfirmReject = async () => {
     if (!rejectingClass) return;
     if (!rejectionNotes.trim()) {
-      alert('Por favor escribe los comentarios u observaciones para rechazar la clase.');
+      showMsg('Por favor escribe los comentarios u observaciones para rechazar la clase.');
       return;
     }
 

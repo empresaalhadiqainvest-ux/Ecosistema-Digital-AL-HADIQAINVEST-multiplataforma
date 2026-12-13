@@ -622,6 +622,15 @@ class SocExcaisresEngine {
 
     // 2. Registro de correo de alerta al Administrador Maestro
     try {
+      const escapeAlertHtml = (value: string): string =>
+        value
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      const safeTitle = escapeAlertHtml(title);
+      const safeMessage = escapeAlertHtml(message);
       await dispatchTransactionalEmail({
         userId: 'admin_master_soc',
         toEmail: ADMIN_EMAIL,
@@ -630,8 +639,8 @@ class SocExcaisresEngine {
         subject: title,
         htmlContent: `
           <div style="font-family:sans-serif;background:#070b14;color:#f8fafc;padding:24px;border-radius:12px;border:1px solid #ef4444;">
-            <h2 style="color:#f87171;margin-top:0;">${title}</h2>
-            <p>${message}</p>
+            <h2 style="color:#f87171;margin-top:0;">${safeTitle}</h2>
+            <p>${safeMessage}</p>
             <p style="color:#94a3b8;font-size:13px;">Generado automáticamente por el monitor de logs de Firebase Authentication de SOC EXCAISRES.</p>
           </div>
         `,

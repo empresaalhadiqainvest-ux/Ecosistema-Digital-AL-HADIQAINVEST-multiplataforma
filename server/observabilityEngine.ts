@@ -130,10 +130,13 @@ class ObservabilityEngine {
   }
 
   public middleware = (req: Request, res: Response, next: NextFunction): void => {
-    const incomingTrace =
-      (typeof req.headers['x-trace-id'] === 'string' && req.headers['x-trace-id']) ||
-      (typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id']);
-    const traceId = incomingTrace || `tr-${crypto.randomBytes(8).toString('hex')}`;
+    const rawTrace =
+      (typeof req.headers['x-trace-id'] === 'string' && req.headers['x-trace-id'].trim()) ||
+      (typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) ||
+      '';
+    const traceId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawTrace)
+      ? rawTrace
+      : `tr-${crypto.randomBytes(8).toString('hex')}`;
 
     res.setHeader('X-Trace-Id', traceId);
     res.setHeader('X-Request-Id', traceId);

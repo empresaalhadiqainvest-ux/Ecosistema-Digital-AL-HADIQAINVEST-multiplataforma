@@ -33,17 +33,29 @@ export interface ScanReport {
   magicBytesVerified: boolean;
 }
 
+function inferMimeFromExtension(ext: string): string {
+  switch (ext) {
+    case '.pdf':
+      return 'application/pdf';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    default:
+      return '';
+  }
+}
+
 /**
  * Calcula el hash SHA-256 de un ArrayBuffer para trazabilidad e integridad
  */
 export async function calculateSha256(buffer: ArrayBuffer): Promise<string> {
-  try {
-    const hashBuffer = await window.crypto.subtle.digest('SHA-256', buffer);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-  } catch {
-    return 'sha256-simulated-' + Math.random().toString(36).substring(2, 18);
-  }
+  const hashBuffer = await window.crypto.subtle.digest('SHA-256', buffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -67,10 +79,19 @@ export function verifyMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
     return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   }
 
-  // WEBP: RIFF....WEBP
+  // WEBP: RIFF....WEBP (bytes 0..3 == RIFF y bytes 8..11 == WEBP)
   if (mimeType === 'image/webp') {
-    const header = String.fromCharCode(...bytes.slice(0, 4));
-    return header === 'RIFF';
+    if (bytes.length < 12) return false;
+    return (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
   }
 
   return false;
@@ -82,11 +103,12 @@ export function verifyMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
  */
 export async function scanFileForMalware(file: File): Promise<ScanReport> {
   const fileName = file.name;
-  const ext = '.' + (fileName.split('.').pop()?.toLowerCase() || '');
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '';
   const now = new Date().toISOString();
 
-  // 1. Verificación básica de extensión prohibida
-  if (BLOCKED_DANGEROUS_EXTENSIONS.includes(ext)) {
+  // 1. Verificación estricta contra lista blanca de extensiones y bloqueo de ejecutables
+  if (BLOCKED_DANGEROUS_EXTENSIONS.includes(ext) || !ALLOWED_EXTENSIONS.includes(ext)) {
     return {
       isClean: false,
       fileName,
@@ -95,7 +117,7 @@ export async function scanFileForMalware(file: File): Promise<ScanReport> {
       sha256: 'blocked-extension',
       scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
       signaturesChecked: 8642190,
-      threatDetails: `Extensión ejecutable bloqueada (${ext}). Por seguridad no se permiten archivos ejecutables.`,
+      threatDetails: `Extensión no permitida (${ext || 'sin extensión'}). Solo se admiten PDF, PNG, JPG y WEBP verificados.`,
       quarantined: true,
       scannedAt: now,
       magicBytesVerified: false,
@@ -103,60 +125,79 @@ export async function scanFileForMalware(file: File): Promise<ScanReport> {
   }
 
   // 2. Verificación de tamaño máximo
-  const isPdf = ext === '.pdf' || file.type === 'application/pdf';
+  const expectedMime = inferMimeFromExtension(ext);
+  const effectiveMime = file.type || expectedMime;
+  const isPdf = ext === '.pdf' || effectiveMime === 'application/pdf';
   const maxSize = isPdf ? MAX_PDF_SIZE_BYTES : MAX_IMG_SIZE_BYTES;
 
-  if (file.size > maxSize) {
+  if (file.size === 0 || file.size > maxSize) {
     return {
       isClean: false,
       fileName,
       fileSizeBytes: file.size,
-      mimeType: file.type,
-      sha256: 'oversized-file',
+      mimeType: effectiveMime,
+      sha256: file.size === 0 ? 'empty-file' : 'oversized-file',
       scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
       signaturesChecked: 8642190,
-      threatDetails: `El archivo excede el tamaño máximo permitido (${isPdf ? '10 MB' : '5 MB'}).`,
+      threatDetails:
+        file.size === 0
+          ? 'Archivo vacío rechazado por política de integridad.'
+          : `El archivo excede el tamaño máximo permitido (${isPdf ? '10 MB' : '5 MB'}).`,
       quarantined: true,
       scannedAt: now,
       magicBytesVerified: false,
     };
   }
 
-  // 3. Lectura binaria y cómputo de Hash
+  if (file.type && file.type !== expectedMime && !ALLOWED_MIME_TYPES.includes(file.type)) {
+    return {
+      isClean: false,
+      fileName,
+      fileSizeBytes: file.size,
+      mimeType: file.type,
+      sha256: 'mime-mismatch',
+      scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
+      signaturesChecked: 8642190,
+      threatDetails: 'Tipo MIME no autorizado o incompatible con la extensión del archivo.',
+      quarantined: true,
+      scannedAt: now,
+      magicBytesVerified: false,
+    };
+  }
+
+  // 3. Lectura binaria completa y cómputo de Hash SHA-256
   const arrayBuffer = await file.arrayBuffer();
   const sha256 = await calculateSha256(arrayBuffer);
   const uint8 = new Uint8Array(arrayBuffer);
 
-  // 4. Verificación de Magic Bytes
-  const magicVerified = verifyMagicBytes(uint8, file.type);
-  if (!magicVerified && file.type) {
+  // 4. Verificación obligatoria de Magic Bytes (sin bypass cuando file.type viene vacío)
+  const magicVerified = verifyMagicBytes(uint8, expectedMime) && (!file.type || verifyMagicBytes(uint8, file.type));
+  if (!magicVerified) {
     return {
       isClean: false,
       fileName,
       fileSizeBytes: file.size,
-      mimeType: file.type,
+      mimeType: effectiveMime,
       sha256,
       scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
       signaturesChecked: 8642190,
-      threatDetails: 'La cabecera binaria (Magic Bytes) no coincide con el tipo de archivo declarado. Posible archivo camuflado.',
+      threatDetails: 'La cabecera binaria (Magic Bytes) no coincide con el formato declarado. Posible archivo camuflado.',
       quarantined: true,
       scannedAt: now,
       magicBytesVerified: false,
     };
   }
 
-  // 5. Análisis de patrones maliciosos en el contenido (ClamAV Heuristic Scan)
-  // Convertir los primeros 100KB a texto para búsqueda rápida de firmas
-  const sampleLength = Math.min(uint8.length, 102400);
-  const sampleString = String.fromCharCode(...uint8.slice(0, sampleLength));
+  // 5. Escaneo heurístico completo con TextDecoder (sin desbordamiento de pila por spread)
+  const fullDecodedText = new TextDecoder('latin1').decode(uint8);
 
   // Firma EICAR de prueba
-  if (sampleString.includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')) {
+  if (fullDecodedText.includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')) {
     return {
       isClean: false,
       fileName,
       fileSizeBytes: file.size,
-      mimeType: file.type,
+      mimeType: effectiveMime,
       sha256,
       scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
       signaturesChecked: 8642190,
@@ -167,16 +208,16 @@ export async function scanFileForMalware(file: File): Promise<ScanReport> {
     };
   }
 
-  // En PDFs: Bloquear objetos con scripts o ejecuciones remotas
+  // En PDFs: Bloquear objetos con scripts, acciones automáticas o adjuntos embebidos en todo el documento
   if (isPdf) {
-    const dangerousPdfTokens = ['/JavaScript', '/JS', '/Launch', '/EmbeddedFiles'];
+    const dangerousPdfTokens = ['/JavaScript', '/JS', '/Launch', '/EmbeddedFiles', '/OpenAction', '/AA'];
     for (const token of dangerousPdfTokens) {
-      if (sampleString.includes(token)) {
+      if (fullDecodedText.includes(token)) {
         return {
           isClean: false,
           fileName,
           fileSizeBytes: file.size,
-          mimeType: file.type,
+          mimeType: effectiveMime,
           sha256,
           scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
           signaturesChecked: 8642190,
@@ -189,12 +230,11 @@ export async function scanFileForMalware(file: File): Promise<ScanReport> {
     }
   }
 
-  // Archivo completamente limpio y verificado
   return {
     isClean: true,
     fileName,
     fileSizeBytes: file.size,
-    mimeType: file.type,
+    mimeType: effectiveMime,
     sha256,
     scannerEngine: 'ClamAV 1.4 / Al-Hadiqa Security Core',
     signaturesChecked: 8642190,

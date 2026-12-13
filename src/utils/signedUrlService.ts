@@ -1,9 +1,10 @@
 /**
  * Servicio de Enlaces Firmados y de Corta Duración (Signed Short-Lived URLs)
- * Genera y valida tokens criptográficos HMAC con tiempo de expiración estricto (15 minutos).
+ * Solicita y valida firmas HMAC-SHA256 en el servidor (/api/v1/library/*) para no
+ * exponer secretos en el bundle del navegador, con respaldo efímero en memoria por sesión.
  */
 
-const SECRET_SIGNING_SALT = 'al_hadiqa_secure_download_salt_2026_smc_secret';
+import { auth } from '../firebase';
 
 export interface SignedTokenPayload {
   resourceId: string;
@@ -20,21 +21,43 @@ export interface SignedUrlResult {
   expiresInMinutes: number;
 }
 
-/**
- * Computa una firma HMAC simple usando SHA-256
- */
-async function computeSignature(message: string): Promise<string> {
+let ephemeralSessionKeyPromise: Promise<CryptoKey> | null = null;
+
+function getEphemeralSessionKey(): Promise<CryptoKey> {
+  if (!ephemeralSessionKeyPromise) {
+    ephemeralSessionKeyPromise = window.crypto.subtle.generateKey(
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify']
+    );
+  }
+  return ephemeralSessionKeyPromise;
+}
+
+function generateSecureNonceHex(byteLength = 8): string {
+  const bytes = new Uint8Array(byteLength);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function computeEphemeralSignature(message: string): Promise<string> {
   const enc = new TextEncoder();
-  const key = await window.crypto.subtle.importKey(
-    'raw',
-    enc.encode(SECRET_SIGNING_SALT),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const key = await getEphemeralSessionKey();
   const signature = await window.crypto.subtle.sign('HMAC', key, enc.encode(message));
-  const hashArray = Array.from(new Uint8Array(signature));
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('').substring(0, 32);
+  return Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function getFirebaseBearerHeaders(): Promise<Record<string, string> | null> {
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) return null;
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -45,22 +68,41 @@ export async function generateSignedDownloadUrl(
   userId: string,
   ttlMinutes = 15
 ): Promise<SignedUrlResult> {
+  const headers = await getFirebaseBearerHeaders();
+  if (headers) {
+    try {
+      const res = await fetch('/api/v1/library/signed-url', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ resourceId, ttlMinutes }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { token: string; expiresAt: string };
+        const signedUrl = `${window.location.origin}/#download?resourceId=${encodeURIComponent(resourceId)}&token=${encodeURIComponent(data.token)}`;
+        return {
+          signedUrl,
+          token: data.token,
+          expiresAt: new Date(data.expiresAt),
+          expiresInMinutes: ttlMinutes,
+        };
+      }
+    } catch {
+      // Fallback a clave efímera CSPRNG en memoria si la red no está disponible
+    }
+  }
+
   const now = Date.now();
   const expiresAtMs = now + ttlMinutes * 60 * 1000;
-  const nonce = Math.random().toString(36).substring(2, 10);
-
   const payload: SignedTokenPayload = {
     resourceId,
     userId,
     issuedAt: now,
     expiresAt: expiresAtMs,
-    nonce,
+    nonce: generateSecureNonceHex(8),
   };
 
-  const payloadString = JSON.stringify(payload);
-  const encodedPayload = btoa(payloadString);
-  const signature = await computeSignature(encodedPayload);
-
+  const encodedPayload = btoa(JSON.stringify(payload));
+  const signature = await computeEphemeralSignature(encodedPayload);
   const token = `${encodedPayload}.${signature}`;
   const signedUrl = `${window.location.origin}/#download?resourceId=${encodeURIComponent(resourceId)}&token=${encodeURIComponent(token)}`;
 
@@ -73,30 +115,54 @@ export async function generateSignedDownloadUrl(
 }
 
 /**
- * Valida un token firmado verificando firma, integridad y tiempo de expiración
+ * Valida un token firmado verificando firma, integridad, expiración y pertenencia al usuario
  */
 export async function validateSignedDownloadToken(
   token: string,
   currentUserId: string
 ): Promise<{ valid: boolean; resourceId?: string; error?: string }> {
+  if (!token || !token.includes('.')) {
+    return { valid: false, error: 'Token firmado inválido o malformado.' };
+  }
+
+  const headers = await getFirebaseBearerHeaders();
+  if (headers) {
+    try {
+      const res = await fetch('/api/v1/library/verify-url', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token }),
+      });
+      const data = (await res.json()) as { valid?: boolean; resourceId?: string; error?: string };
+      if (res.ok && data.valid) {
+        return { valid: true, resourceId: data.resourceId };
+      }
+      if (res.status === 403 && data.error) {
+        return { valid: false, error: data.error };
+      }
+    } catch {
+      // Fallback local para tokens generados en modo offline/preview
+    }
+  }
+
   try {
-    if (!token || !token.includes('.')) {
+    const parts = token.split('.');
+    if (parts.length !== 2) {
       return { valid: false, error: 'Token firmado inválido o malformado.' };
     }
 
-    const [encodedPayload, signature] = token.split('.');
-    const expectedSignature = await computeSignature(encodedPayload);
+    const [encodedPayload, signature] = parts;
+    const expectedSignature = await computeEphemeralSignature(encodedPayload);
 
-    // 1. Verificación de firma criptográfica
     if (signature !== expectedSignature) {
       return { valid: false, error: 'Firma criptográfica inválida. El enlace ha sido manipulado.' };
     }
 
-    // 2. Decodificación del payload
-    const payloadJson = atob(encodedPayload);
+    const normalized = encodedPayload.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = 4 - (normalized.length % 4 || 4);
+    const payloadJson = atob(normalized + '='.repeat(pad === 4 ? 0 : pad));
     const payload: SignedTokenPayload = JSON.parse(payloadJson);
 
-    // 3. Verificación de expiración temporal (15 min)
     if (Date.now() > payload.expiresAt) {
       const expiredAgoMinutes = Math.round((Date.now() - payload.expiresAt) / 60000);
       return {
@@ -105,7 +171,6 @@ export async function validateSignedDownloadToken(
       };
     }
 
-    // 4. Verificación de pertenencia de usuario (enlace intransferible)
     if (payload.userId !== currentUserId) {
       return {
         valid: false,
@@ -114,7 +179,7 @@ export async function validateSignedDownloadToken(
     }
 
     return { valid: true, resourceId: payload.resourceId };
-  } catch (err) {
-    return { valid: false, error: 'Error procesando la firma del enlace: ' + String(err) };
+  } catch {
+    return { valid: false, error: 'Error procesando la firma del enlace.' };
   }
 }
